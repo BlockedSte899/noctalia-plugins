@@ -1,6 +1,6 @@
 id = "blockedste899/caldav-tasks"
 name = "CalDAV Tasks"
-version = "0.1.1"
+version = "0.1.2"
 author = "BlockedSte899"
 license = "MIT"
 icon = "calendar-check"
@@ -58,7 +58,8 @@ entry = "widget.luau"
 id = "agenda"
 entry = "panel.luau"
 width = 620
-height = 700
+height = "content"
+max_height = 900
 
 [[service]]
 id = "sync"

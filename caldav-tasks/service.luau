@@ -317,6 +317,10 @@ local function mutation(cmd)
 			end
 			if cmd.scope == "all" then
 				removeResource = true
+			elseif cmd.scope == "future" then
+				local action = tasks.removeFuture(task, node, rid, stamp)
+				removeResource = action == "delete"
+				doc = action == "update" and root or nil
 			elseif cmd.scope == "one" and tasks.removeOccurrence(task, node, rid, stamp) then
 				doc = root
 			end

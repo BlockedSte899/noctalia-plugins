@@ -366,6 +366,68 @@ function M.removeOccurrence(task, resource, rid, stamp)
 	return true
 end
 
+function M.removeFuture(task, resource, cutoff, stamp)
+	if task.readOnly or not task.recurring or not task.base or not task.base.start then
+		return nil
+	end
+	if not resource.exceptions[tostring(cutoff)] and not M.isBaseOn(task, cutoff) then
+		return nil
+	end
+	-- "Following" means RECURRENCE-ID order, even for renamed/moved instances.
+	-- Preserve all earlier instances, including their completion timestamps.
+	local keepPast = task.base.start < cutoff
+	for _, item in ipairs(task.overrides) do
+		if item.rid < cutoff then
+			keepPast = true
+		end
+	end
+	for key in pairs(task.extra) do
+		if tonumber(key) < cutoff then
+			keepPast = true
+		end
+	end
+	if not keepPast then
+		return "delete"
+	end
+	local master = resource.master
+	local stop = task.rule and math.min(cutoff, (task.rule.untilDay or cutoff) + 1)
+	ical.set(master, "RRULE", stop and task.base.start < cutoff and recur.truncate(resource.rawRule, stop) or nil)
+	for i = #master.children, 1, -1 do
+		local prop = master.children[i]
+		if prop.name == "RDATE" or prop.name == "EXDATE" then
+			local dates = {}
+			for _, value in ipairs(string.split(prop.value, ",")) do
+				if day.parse(value) < cutoff then
+					table.insert(dates, value)
+				end
+			end
+			if #dates == 0 then
+				table.remove(master.children, i)
+			else
+				-- Retain every original property and its parameters, including
+				-- multiple RDATE/EXDATE lines produced by other clients.
+				master.children[i] = { name = prop.name, params = prop.params, value = table.concat(dates, ",") }
+			end
+		end
+	end
+	if task.base.start >= cutoff then
+		-- Rare case: earlier RDATEs/overrides precede DTSTART. Keep those without
+		-- reintroducing DTSTART itself or writing an invalid UNTIL < DTSTART.
+		table.insert(master.children, { name = "EXDATE", params = DATE, value = day.ical(task.base.start) })
+	end
+	for i = #resource.root.children, 1, -1 do
+		local node = resource.root.children[i]
+		if node.name == "VTODO" and node ~= master then
+			local id = propertyDate(node, "RECURRENCE-ID")
+			if id and id >= cutoff then
+				table.remove(resource.root.children, i)
+			end
+		end
+	end
+	M.timestamp(master, stamp)
+	return "update"
+end
+
 function M.split(task, resource, rid, uid, name, date, raw, stamp)
 	if not task.canSplit or not M.isBaseOn(task, rid) or date < rid then
 		return nil, "split_date"

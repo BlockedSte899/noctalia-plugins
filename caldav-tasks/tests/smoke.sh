@@ -85,7 +85,8 @@ sed -i 's/key = tab, revealKey = reveal/key = tab, onScroll = "onProbeScroll", s
     "$temp/source/caldav-tasks/panel.luau"
 if [[ -n "${CALDAV_TEST_PANEL_HEIGHT:-}" ]]; then
     [[ "$CALDAV_TEST_PANEL_HEIGHT" =~ ^[1-9][0-9]{2,3}$ ]]
-    sed -i "s/^height = 700$/height = $CALDAV_TEST_PANEL_HEIGHT/" "$temp/source/caldav-tasks/plugin.toml"
+    sed -i -e "s/^height = \"content\"$/height = $CALDAV_TEST_PANEL_HEIGHT/" -e '/^max_height = /d' \
+        "$temp/source/caldav-tasks/plugin.toml"
 fi
 cat >> "$temp/source/caldav-tasks/panel.luau" <<'EOF'
 
@@ -95,9 +96,21 @@ function onProbeScroll(offset, maximum)
     noctalia.json.encode({ offset = tonumber(offset), maximum = tonumber(maximum) }))
 end
 
-function onIpc(kind)
+local originalMonthScroll = onCalendarScroll
+function onCalendarScroll(offset, maximum)
+  wheel.lastOffset, wheel.maximum = tonumber(offset), tonumber(maximum)
+  originalMonthScroll(offset, maximum)
+end
+
+function onIpc(kind, payload)
   if kind == "probe-editor" then
     startEditor(nil)
+  elseif kind == "probe-editor-cancel" then
+    editor = nil
+    monthWheel.reset(wheel)
+    render()
+  elseif kind == "probe-today" then
+    jump(today)
   elseif kind == "probe-delete" then
     local source = (tasks.range(snapshot.tasks, selected, selected)[selected] or {})[1]
     if not source then return end
@@ -127,6 +140,11 @@ function onIpc(kind)
       } })
     end
     render()
+  elseif kind == "probe-state" then
+    noctalia.writeFile(noctalia.getenv("CALDAV_TASKS_TEST_DIR") .. "/ui-state.json", noctalia.json.encode({
+      selected = selected, month = dateText(selected, "%Y-%m"), hovered = hovered, wheel = wheel,
+      tab = tab, token = payload, editing = editor ~= nil,
+    }))
   elseif not opened or kind ~= ("probe-" .. tab) then
     return
   end
@@ -191,12 +209,18 @@ xwayland = false
 autostart = []
 show_cheatsheet = false
 EOF
-WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman \
+outputs=1
+if [[ -n "${CALDAV_TEST_OUTPUT_MODE:-}" ]]; then outputs=0; fi
+WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS="$outputs" WLR_RENDERER=pixman \
     umbriel -c "$temp/umbriel.toml" > "$temp/umbriel.log" 2>&1 &
 compositor_pid=$!
 display_ready() { compgen -G "$XDG_RUNTIME_DIR/wayland-*" | grep -v '\.lock$'; }
 wait_for 'Umbriel socket' display_ready
 export WAYLAND_DISPLAY="$(basename "$(display_ready | head -n 1)")"
+wait_for 'Umbriel IPC' umbriel outputs
+if [[ -n "${CALDAV_TEST_OUTPUT_MODE:-}" ]]; then
+    umbriel output-create smoke "$CALDAV_TEST_OUTPUT_MODE" >/dev/null
+fi
 
 start_shell() {
     noctalia > "$temp/noctalia.log" 2>&1 &
@@ -247,6 +271,9 @@ capture() {
     fi
 }
 capture agenda
+if [[ "${CALDAV_TEST_POINTER:-0}" == 1 ]]; then
+    python3 "$root/tests/pointer.py"
+fi
 wait_for 'events card' panel_probe events
 umbriel settle >/dev/null
 capture events
@@ -262,7 +289,7 @@ wait_for 'statistics UI' panel_probe stats
 umbriel settle >/dev/null
 capture stats
 wait_for 'long statistics UI' panel_probe stats-long
-scrolled_to_end() { jq -e '.maximum > 300 and .offset >= (.maximum - 1)' "$temp/ui-scroll.json"; }
+scrolled_to_end() { jq -e '.maximum > 100 and .offset >= (.maximum - 1)' "$temp/ui-scroll.json"; }
 if ! wait_for 'bounded statistics viewport and reachable last card' scrolled_to_end; then
     capture stats-overflow
     exit 1
@@ -340,7 +367,31 @@ wait_for 'delete one-off task' success delete-once
 wait_for 'refresh after one-off deletion' ready
 jq -e '(.tasks | length) == 1 and .tasks[0].overrides[0].done == true' "$snapshot" >/dev/null
 
+# Stop a recurring task from a future occurrence while preserving completed past
+# instances, even when a later instance had already been checked/edited.
+send "$(jq -cn --arg date "$day1" '{kind:"create",token:"stop-create",date:$date,title:"Stop this habit",freq:"DAILY"}')"
+wait_for 'stop-series fixture' success stop-create
+wait_for 'refresh stop-series fixture' ready
+stop_url="$(jq -r '.tasks[] | select(.base.title == "Stop this habit") | .id' "$snapshot")"
+stop_tag="$(jq -r --arg u "$stop_url" '.tasks[] | select(.id == $u) | .etag' "$snapshot")"
+send "$(jq -cn --arg u "$stop_url" --arg e "$stop_tag" --argjson r "$rid" \
+    '{kind:"toggle",token:"stop-check",id:$u,etag:$e,rid:$r,done:true}')"
+wait_for 'past completion before truncation' success stop-check
+wait_for 'refresh past completion before truncation' ready
+stop_tag="$(jq -r --arg u "$stop_url" '.tasks[] | select(.id == $u) | .etag' "$snapshot")"
+send "$(jq -cn --arg u "$stop_url" --arg e "$stop_tag" --argjson r "$((rid + 2))" \
+    '{kind:"toggle",token:"stop-check-future",id:$u,etag:$e,rid:$r,done:true}')"
+wait_for 'future exception before truncation' success stop-check-future
+wait_for 'refresh future exception before truncation' ready
+stop_tag="$(jq -r --arg u "$stop_url" '.tasks[] | select(.id == $u) | .etag' "$snapshot")"
+send "$(jq -cn --arg u "$stop_url" --arg e "$stop_tag" --argjson r "$((rid + 1))" \
+    '{kind:"delete",token:"delete-future",scope:"future",id:$u,etag:$e,rid:$r}')"
+wait_for 'delete from selected day onward' success delete-future
+wait_for 'refresh after deleting future occurrences' ready
+jq -e --arg u "$stop_url" --argjson last "$rid" \
+    '.tasks[] | select(.id == $u) | .rule.untilDay == $last and (.overrides | length) == 1 and .overrides[0].done == true' "$snapshot" >/dev/null
+
 if grep -Ei 'caldav-tasks.*(chunk error|runtime error|budget exceeded|unknown prop|invalid prop|unexpectedly)' "$temp"/noctalia*.log; then
     exit 1
 fi
-printf '%s\n' 'Noctalia/Radicale smoke test passed: discovery, creation, completion, panels, scrolling, conflicts, schedule change, restart, occurrence and whole-task deletion.'
+printf '%s\n' 'Noctalia/Radicale smoke test passed: discovery, creation, completion, panels, scrolling, conflicts, schedule change, restart, occurrence/whole-task deletion and stopping future repeats.'

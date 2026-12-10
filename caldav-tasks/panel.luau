@@ -1,5 +1,7 @@
 --!nonstrict
 local day = require("./lib/day.luau")
+local hover = require("./lib/hover.luau")
+local monthWheel = require("./lib/month-wheel.luau")
 local shared = require("./lib/shared.luau")
 local stats = require("./lib/stats.luau")
 local tasks = require("./lib/tasks.luau")
@@ -19,6 +21,8 @@ local editor, deleting, flash, pending, monthCache, yearCache
 local editorId, serial, ticks = 0, 0, 0
 local events = {}
 local weekStart = 1 -- Monday; replaced with LC_TIME's first weekday below.
+local hovered = hover.new(2000)
+local wheel = monthWheel.new()
 local render
 
 local function label(text, size, color, options)
@@ -99,15 +103,75 @@ local function errorText(key, code)
 	return code and code >= 400 and (text .. " (HTTP " .. tostring(code) .. ")") or text
 end
 
+local function clearHover()
+	hover.clear(hovered)
+	panel.setNeedsFrameTick(false)
+end
+
+function onDelayedHover(value, key)
+	local logical = key:gsub(":tooltip$", "")
+	if value == "true" then
+		hover.enter(hovered, logical, noctalia.nowMs())
+		if key ~= logical then
+			hover.attach(hovered, logical)
+		end
+	else
+		-- Once the delay expires we replace just this hover target so the host
+		-- notices the newly attached tooltip even with a stationary pointer.
+		-- Ignore the old target's synthetic leave during that replacement.
+		if key == logical and hovered.ignoreCold == logical then
+			hovered.ignoreCold = nil
+			return
+		end
+		hover.leave(hovered, logical)
+	end
+	panel.setNeedsFrameTick(hover.pending(hovered))
+	render()
+end
+
+local function delayedTooltip(key, text)
+	return hover.tooltip(hovered, key, text)
+end
+
+local function hoverKey(key)
+	return hovered.key == key and hovered.ready and (key .. ":tooltip") or key
+end
+
 local function jump(date)
 	if not date then
 		return
 	end
+	clearHover()
+	monthWheel.reset(wheel)
 	selected, editor, deleting, flash = date, nil, nil, nil
 	render()
 end
 
+local function changeMonth(delta)
+	if pending or editor or deleting then
+		return
+	end
+	local candidate = day.month(selected, delta)
+	if candidate >= day.of(1900, 1, 1) and candidate <= day.of(9998, 12, 31) then
+		jump(candidate)
+	end
+end
+
+function onCalendarScroll(offset, maximum)
+	local delta = monthWheel.input(wheel, offset, maximum)
+	if not delta then
+		return
+	end
+	if pending or editor or deleting then
+		render() -- recenter without changing the selection or discarding a draft
+	else
+		changeMonth(delta)
+		render() -- also recenter at the first/last supported month
+	end
+end
+
 local function openStats()
+	clearHover()
 	local y, m = day.parts(selected)
 	local thisYear = day.parts(today)
 	tab, statsYear, statsMonth = "stats", math.min(y, thisYear), m
@@ -160,6 +224,7 @@ local function header()
 		row(children),
 		row({
 			button(tr("tab.agenda"), function()
+				clearHover()
 				tab = "agenda"
 				render()
 			end, { glyph = "calendar", variant = tab == "agenda" and "primary" or "ghost", flexGrow = 1 }),
@@ -208,6 +273,11 @@ local function infoCards(children)
 	end
 end
 
+local function calendarBodyHeight()
+	local fontScale = tonumber(noctalia.getSetting("accessibility.font_scale")) or 1
+	return 370 + math.max(0, fontScale - 1) * 60
+end
+
 local function calendar(showEvents)
 	local y, m = day.parts(selected)
 	local first = day.of(y, m, 1)
@@ -220,12 +290,12 @@ local function calendar(showEvents)
 			tooltip = tr("action.today"), onClick = navigable and function() jump(today) end or nil,
 		}, { label(dateText(today, noctalia.dateFormat()), 14, "secondary", { maxLines = 1 }) }),
 		row({
-			icon("chevron-left", tr("action.prev_month"), function() jump(day.month(selected, -1)) end, navigable and first > day.of(1900, 1, 1)),
+			icon("chevron-left", tr("action.prev_month"), function() changeMonth(-1) end, navigable and first > day.of(1900, 1, 1)),
 			ui.column({
 				flexGrow = 1, width = 0, align = "center", justify = "center",
 				tooltip = tr("action.today"), onClick = navigable and function() jump(today) end or nil,
 			}, { label(dateText(first, "%B %Y"), 18, nil, { fontWeight = "bold", maxLines = 1, textAlign = "center" }) }),
-			icon("chevron-right", tr("action.next_month"), function() jump(day.month(selected, 1)) end, navigable and last < day.of(9998, 12, 31)),
+			icon("chevron-right", tr("action.next_month"), function() changeMonth(1) end, navigable and last < day.of(9998, 12, 31)),
 		}),
 	}
 	local names = {}
@@ -259,31 +329,53 @@ local function calendar(showEvents)
 			end
 			local active = date == selected
 			local outside = date < first or date > last
+			local key = "day:" .. day.iso(date)
+			local isHovered = navigable and hovered.key == key
 			local fg = if active then "on_primary" elseif date == today then ACCENT elseif outside then MUTED else "on_surface"
 			if count > 0 and not outside then
 				table.insert(dots, ui.box({ width = 4, height = 4, radius = 2, fill = completed == count and "tertiary" or ACCENT }))
 			end
 			table.insert(cells, ui.column({
-				key = day.iso(date), align = "center", justify = "center", gap = 2, flexGrow = 1, width = 0, height = 38,
-				tooltip = tr("day.tooltip", { date = day.iso(date), done = completed, total = count, events = eventTotal }),
+				key = hoverKey(key), align = "center", justify = "center", gap = 2, flexGrow = 1, width = 0, height = 38,
+				tooltip = delayedTooltip(key, tr("day.tooltip", { date = day.iso(date), done = completed, total = count, events = eventTotal })),
+				onHover = "onDelayedHover",
 				onClick = navigable and function() jump(date) end or nil,
 			}, {
 				ui.column({
 					width = 30, height = 30, align = "center", justify = "center", radius = 6,
-					fill = active and ACCENT or nil, opacity = outside and 0.65 or 1,
+					fill = active and ACCENT or isHovered and "surface_container_highest" or nil,
+					border = isHovered and "outline_variant" or nil, borderWidth = isHovered and 1 or 0,
+					opacity = outside and 0.65 or 1,
 				}, { label(tostring(number), 14, fg, { textAlign = "center", fontWeight = outside and "normal" or "bold" }) }),
 				row(dots, { width = 30, height = 4, justify = "center", align = "center", gap = 2 }),
 			}))
 		end
 		table.insert(parts, row(cells, { gap = 4 }))
 	end
-	return card(parts, {
+	local centerKey = "month-center:" .. tostring(wheel.revision)
+	local bodyHeight = calendarBodyHeight()
+	local uiScale = tonumber(noctalia.getSetting("accessibility.ui_scale")) or 1
+	local wheelPadding = monthWheel.padding / math.max(0.1, uiScale)
+	local viewport = ui.scroll({
+		key = "month-wheel", height = bodyHeight, flexGrow = 1, onScroll = "onCalendarScroll", revealKey = centerKey,
+	}, {
+		ui.box({ height = wheelPadding }),
+		ui.column({ key = centerKey, height = bodyHeight, gap = 6 }, parts),
+		ui.box({ height = wheelPadding }),
+	})
+	-- This viewport is an input adapter, not a scrollable month grid. Cover
+	-- its native scrollbar lane; a negative gap overlaps only that chrome.
+	local wheelArea = row({
+		viewport, ui.box({ width = 16, height = bodyHeight, fill = SURFACE }),
+	}, { gap = -16, height = bodyHeight })
+	return card({ wheelArea }, {
 		key = "calendar", fill = SURFACE, radius = 12, border = "outline_variant", borderWidth = 1,
-		padding = 10, gap = 6, width = 0, flexGrow = showEvents and 3 or 1,
+		padding = 10, width = 0, flexGrow = showEvents and 3 or 1,
 	})
 end
 
 local function startEditor(source)
+	clearHover()
 	editorId += 1
 	local date = source and source.date or selected
 	local weekdays = table.create(7, false)
@@ -300,6 +392,7 @@ local function startDelete(source)
 	if not canWrite() or source.readOnly then
 		return
 	end
+	clearHover()
 	deleting = { source = source, scope = source.recurring and "one" or "all" }
 	editor, flash = nil, nil
 	render()
@@ -319,11 +412,15 @@ local function deleteForm()
 		table.insert(parts, row({
 			button(tr("delete.one"), function() current.scope = "one"; render() end,
 				{ selected = current.scope == "one", enabled = not busy(), flexGrow = 1 }),
+			button(tr("delete.future"), function() current.scope = "future"; render() end,
+				{ selected = current.scope == "future", enabled = not busy(), flexGrow = 1 }),
 			button(tr("delete.all"), function() current.scope = "all"; render() end,
 				{ selected = current.scope == "all", enabled = not busy(), flexGrow = 1 }),
 		}))
 	end
-	table.insert(parts, label(tr(source.recurring and current.scope == "one" and "delete.one_hint" or "delete.all_hint"),
+	local hint = if not source.recurring then "delete.all_hint" elseif current.scope == "one" then "delete.one_hint"
+		elseif current.scope == "future" then "delete.future_hint" else "delete.all_hint"
+	table.insert(parts, label(tr(hint),
 		12, MUTED, { maxLines = 3 }))
 	table.insert(parts, row({
 		spacer(),
@@ -468,7 +565,7 @@ local function agenda(children)
 	if showEvents then
 		table.insert(top, eventsCard())
 	end
-	table.insert(children, row(top, { key = "calendar-events", height = 374, align = "stretch", gap = 12 }))
+	table.insert(children, row(top, { key = "calendar-events", height = calendarBodyHeight() + 20, align = "stretch", gap = 12 }))
 	local taskParts = {}
 	local complete = 0
 	for _, task in ipairs(visible) do
@@ -536,11 +633,13 @@ local function heatmap(data)
 			local date = start + week * 7 + weekday
 			local count = data.counts[date] or 0
 			local inYear = date >= data.first and date <= data.last
+			local key = "heat:" .. tostring(date)
 			table.insert(cells, ui.box({
-				key = tostring(date), height = 8, radius = 2,
+				key = hoverKey(key), height = 8, radius = 2,
 				fill = if not inYear then "surface_container" elseif date > today then "surface_container_low" else HEAT[heatLevel(count)],
 				border = date == today and ACCENT or nil, borderWidth = date == today and 1 or 0,
-				tooltip = inYear and tr(date > today and "stats.future" or "stats.cell", { date = day.iso(date), count = count }) or nil,
+				tooltip = inYear and delayedTooltip(key, tr(date > today and "stats.future" or "stats.cell", { date = day.iso(date), count = count })) or nil,
+				onHover = inYear and "onDelayedHover" or nil,
 				onClick = inYear and not editor and not deleting and not pending and function()
 					tab = "agenda"
 					jump(date)
@@ -587,7 +686,11 @@ local function weeklyBars(data)
 	local bars = {}
 	for i, item in ipairs(counts) do
 		local tooltip = tr("stats.cell", { date = day.iso(item.date), count = item.count })
-		table.insert(bars, ui.column({ flexGrow = 1, width = 0, height = 65, justify = "end", gap = 2, tooltip = tooltip }, {
+		local key = "week:" .. tostring(item.date)
+		table.insert(bars, ui.column({
+			key = hoverKey(key), flexGrow = 1, width = 0, height = 65, justify = "end", gap = 2,
+			tooltip = delayedTooltip(key, tooltip), onHover = "onDelayedHover",
+		}, {
 			ui.box({ height = math.max(2, math.floor(item.count / peak * 45)), radius = 3, fill = item.count == 0 and HEAT[1] or ACCENT }),
 			label(i % 3 == 1 and day.iso(item.date):sub(6) or " ", 10, MUTED, { textAlign = "center", maxLines = 1 }),
 		}))
@@ -681,6 +784,15 @@ end
 
 function onClose()
 	opened = false
+	clearHover()
+end
+
+function onFrameTick()
+	local changed = hover.advance(hovered, noctalia.nowMs())
+	panel.setNeedsFrameTick(hover.pending(hovered))
+	if changed then
+		render()
+	end
 end
 
 function onConfigChanged()
