@@ -279,7 +279,7 @@ local function mutation(cmd)
 	local stamp = os.date("!%Y%m%dT%H%M%SZ")
 	local rid = tonumber(cmd.rid)
 	local raw, date, name
-	if cmd.kind ~= "toggle" then
+	if cmd.kind ~= "toggle" and cmd.kind ~= "delete" then
 		name = type(cmd.title) == "string" and shared.trim(cmd.title) or ""
 		date = type(cmd.date) == "string" and day.parse(cmd.date)
 		if #name == 0 or #name > 1024 or not utf8.len(name) or name:find("[%z\1-\8\11\12\14-\31\127]")
@@ -295,7 +295,7 @@ local function mutation(cmd)
 		end
 	end
 
-	local doc, plan, newUrl
+	local doc, plan, newUrl, removeResource
 	if cmd.kind == "create" then
 		local id = uid()
 		doc, newUrl = tasks.new(id, name, date, raw, stamp), selected.url .. id .. ".ics"
@@ -305,11 +305,22 @@ local function mutation(cmd)
 		if root then
 			task, node = tasks.read(root, resource.url, resource.etag)
 		end
-		if not task or not rid or task.readOnly then
+		if not task or not rid or rid % 1 ~= 0 or task.readOnly then
 			recordResult(cmd, false, "invalid_task")
 			return
 		end
-		if cmd.kind == "toggle" and type(cmd.done) == "boolean" and tasks.toggle(task, node, rid, cmd.done, stamp, shared.today()) then
+		if cmd.kind == "delete" then
+			local occurrence = node.exceptions[tostring(rid)]
+			if not occurrence and not tasks.isBaseOn(task, rid) then
+				recordResult(cmd, false, "invalid_task")
+				return
+			end
+			if cmd.scope == "all" then
+				removeResource = true
+			elseif cmd.scope == "one" and tasks.removeOccurrence(task, node, rid, stamp) then
+				doc = root
+			end
+		elseif cmd.kind == "toggle" and type(cmd.done) == "boolean" and tasks.toggle(task, node, rid, cmd.done, stamp, shared.today()) then
 			doc = root
 		elseif cmd.kind == "edit" then
 			if cmd.scope == "future" then
@@ -325,7 +336,7 @@ local function mutation(cmd)
 			end
 		end
 	end
-	if not doc then
+	if not doc and not removeResource then
 		recordResult(cmd, false, "invalid_task")
 		return
 	end
@@ -340,7 +351,9 @@ local function mutation(cmd)
 			recordResult(cmd, ok, writeError, code, date)
 			getTasks(client)
 		end
-		if plan and plan.future then
+		if removeResource then
+			client.remove(resource.url, resource.etag, done)
+		elseif plan and plan.future then
 			splitWrite(client, resource.url, resource.etag, newUrl, plan, done)
 		else
 			client.put(resource and resource.url or newUrl, resource and resource.etag, ical.serialize(doc), done)
@@ -381,7 +394,7 @@ noctalia.state.watch(shared.command, function(cmd)
 				break
 			end
 		end
-	elseif cmd.kind == "create" or cmd.kind == "edit" or cmd.kind == "toggle" then
+	elseif cmd.kind == "create" or cmd.kind == "edit" or cmd.kind == "toggle" or cmd.kind == "delete" then
 		mutation(cmd)
 	end
 end)

@@ -350,6 +350,22 @@ function M.edit(task, resource, rid, name, date, raw, stamp)
 	return true
 end
 
+function M.removeOccurrence(task, resource, rid, stamp)
+	if task.readOnly or not task.recurring then
+		return false
+	end
+	local node = mutable(task, resource, rid)
+	if not node then
+		return false
+	end
+	-- Cancel only this RECURRENCE-ID, including a moved instance. The
+	-- resource also holds the master and must not be deleted in this mode.
+	clearDone(node)
+	ical.set(node, "STATUS", "CANCELLED")
+	M.timestamp(node, stamp)
+	return true
+end
+
 function M.split(task, resource, rid, uid, name, date, raw, stamp)
 	if not task.canSplit or not M.isBaseOn(task, rid) or date < rid then
 		return nil, "split_date"

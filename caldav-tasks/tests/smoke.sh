@@ -80,11 +80,53 @@ sed -n '/^id = "blockedste899\/caldav-tasks"/,$p' "$root/../catalog.toml" > "$te
 { printf '%s\n' '[[plugin]]'; cat "$temp/catalog-entry"; } > "$temp/source/catalog.toml"
 mkdir "$temp/source/caldav-tasks"
 cp -r "$root"/{lib,translations,*.luau,plugin.toml} "$temp/source/caldav-tasks/"
+# Inject only into the disposable copy, not the installed plugin.
+sed -i 's/key = tab, revealKey = reveal/key = tab, onScroll = "onProbeScroll", scrollToBottomRev = scrollProbeRev, revealKey = reveal/' \
+    "$temp/source/caldav-tasks/panel.luau"
+if [[ -n "${CALDAV_TEST_PANEL_HEIGHT:-}" ]]; then
+    [[ "$CALDAV_TEST_PANEL_HEIGHT" =~ ^[1-9][0-9]{2,3}$ ]]
+    sed -i "s/^height = 700$/height = $CALDAV_TEST_PANEL_HEIGHT/" "$temp/source/caldav-tasks/plugin.toml"
+fi
 cat >> "$temp/source/caldav-tasks/panel.luau" <<'EOF'
+
+-- Record the actual extent, after the host applies the deferred scroll.
+function onProbeScroll(offset, maximum)
+  noctalia.writeFile(noctalia.getenv("CALDAV_TASKS_TEST_DIR") .. "/ui-scroll.json",
+    noctalia.json.encode({ offset = tonumber(offset), maximum = tonumber(maximum) }))
+end
 
 function onIpc(kind)
   if kind == "probe-editor" then
     startEditor(nil)
+  elseif kind == "probe-delete" then
+    local source = (tasks.range(snapshot.tasks, selected, selected)[selected] or {})[1]
+    if not source then return end
+    startDelete(source)
+  elseif kind == "probe-stats-long" then
+    local sample = snapshot.tasks[1]
+    local list = {}
+    for i = 1, 20 do
+      local copy = table.clone(sample)
+      copy.id, copy.uid, copy.group = "fixture-" .. tostring(i), "fixture-" .. tostring(i), "fixture-" .. tostring(i)
+      copy.base = table.clone(sample.base)
+      copy.base.title = "Long habit list " .. tostring(i)
+      table.insert(list, copy)
+    end
+    snapshot = { url = snapshot.url, tasks = list, skipped = 1 }
+    monthCache, yearCache, editor, deleting = nil, nil, nil, nil
+    scrollProbeRev = 1
+    openStats()
+    render()
+  elseif kind == "probe-events" then
+    events = {}
+    for i = 1, 15 do
+      table.insert(events, { first = selected, last = selected, item = {
+        id = "event-" .. tostring(i), title = "Calendar event " .. tostring(i), allDay = true,
+        startMs = selected * 86400000, endMs = (selected + 1) * 86400000,
+        calendarName = "Work", colorHex = "#89b4fa", location = "Meeting room",
+      } })
+    end
+    render()
   elseif not opened or kind ~= ("probe-" .. tab) then
     return
   end
@@ -129,7 +171,7 @@ enabled = true
 server_url = "$endpoint"
 username = "test"
 password_file = "$temp/password"
-show_events = false
+show_events = true
 
 [bar.default]
 start = ["test-tasks"]
@@ -140,6 +182,8 @@ type = "blockedste899/caldav-tasks:tasks"
 
 [shell.animation]
 enabled = false
+[accessibility]
+font_scale = ${CALDAV_TEST_FONT_SCALE:-1.0}
 EOF
 cat > "$temp/umbriel.toml" <<'EOF'
 [general]
@@ -203,6 +247,12 @@ capture() {
     fi
 }
 capture agenda
+wait_for 'events card' panel_probe events
+umbriel settle >/dev/null
+capture events
+wait_for 'delete confirmation UI' panel_probe delete
+umbriel settle >/dev/null
+capture delete
 wait_for 'editor UI' panel_probe editor
 umbriel settle >/dev/null
 capture editor
@@ -211,6 +261,14 @@ noctalia msg panel-open blockedste899/caldav-tasks:agenda stats >/dev/null
 wait_for 'statistics UI' panel_probe stats
 umbriel settle >/dev/null
 capture stats
+wait_for 'long statistics UI' panel_probe stats-long
+scrolled_to_end() { jq -e '.maximum > 300 and .offset >= (.maximum - 1)' "$temp/ui-scroll.json"; }
+if ! wait_for 'bounded statistics viewport and reachable last card' scrolled_to_end; then
+    capture stats-overflow
+    exit 1
+fi
+umbriel settle >/dev/null
+capture stats-bottom
 noctalia msg panel-close blockedste899/caldav-tasks:agenda >/dev/null
 
 # An out-of-band client changes the resource without the plugin polling yet.
@@ -240,7 +298,49 @@ start_shell
 wait_for 'sync after a Noctalia restart' ready
 jq -e '(.tasks | length) == 2 and ([.tasks[].overrides[] | select(.done)] | length) == 1' "$snapshot" >/dev/null
 
+# A cancellation must survive resync and not cancel the series master.
+series="$(jq -c '.tasks[] | select(.base.title == "New habit")' "$snapshot")"
+series_url="$(jq -r '.id' <<< "$series")"
+series_rid="$(jq -r '.base.start' <<< "$series")"
+series_tag="$(jq -r '.etag' <<< "$series")"
+send "$(jq -cn --arg u "$series_url" --arg e "$series_tag" --argjson r "$series_rid" \
+    '{kind:"delete",token:"delete-one",scope:"one",id:$u,etag:$e,rid:$r}')"
+wait_for 'delete just one occurrence' success delete-one
+wait_for 'refresh after occurrence deletion' ready
+jq -e --arg u "$series_url" '.tasks[] | select(.id == $u) | .base.cancelled == false and .overrides[0].cancelled == true' "$snapshot" >/dev/null
+
+series_tag="$(jq -r --arg u "$series_url" '.tasks[] | select(.id == $u) | .etag' "$snapshot")"
+send "$(jq -cn --arg u "$series_url" --arg e "$series_tag" --argjson r "$((series_rid + 1))" \
+    '{kind:"delete",token:"delete-series",scope:"all",id:$u,etag:$e,rid:$r}')"
+wait_for 'delete whole series' success delete-series
+wait_for 'refresh after series deletion' ready
+jq -e --arg u "$series_url" '(.tasks | length) == 1 and all(.tasks[]; .id != $u)' "$snapshot" >/dev/null
+[[ "$(curl --silent --user test:check-only --output /dev/null --write-out '%{http_code}' "$series_url")" == 404 ]]
+
+send "$(jq -cn --arg date "$day1" '{kind:"create",token:"once",date:$date,title:"Delete me",freq:"ONCE"}')"
+wait_for 'one-off creation' success once
+wait_for 'refresh after one-off creation' ready
+one="$(jq -c '.tasks[] | select(.base.title == "Delete me")' "$snapshot")"
+one_url="$(jq -r '.id' <<< "$one")"
+one_tag="$(jq -r '.etag' <<< "$one")"
+one_rid="$(jq -r '.base.start' <<< "$one")"
+# DELETE uses the same optimistic-concurrency protection as PUT.
+curl "${curl_opts[@]}" "$one_url" | sed "s/^SUMMARY:.*/SUMMARY:Changed before deletion\\r/" > "$temp/delete-conflict.ics"
+curl "${curl_opts[@]}" -X PUT -H 'Content-Type: text/calendar' -H "If-Match: $one_tag" --data-binary "@$temp/delete-conflict.ics" "$one_url"
+send "$(jq -cn --arg u "$one_url" --arg e "$one_tag" --argjson r "$one_rid" \
+    '{kind:"delete",token:"delete-conflict",scope:"all",id:$u,etag:$e,rid:$r}')"
+delete_conflicted() { jq -e '.token == "delete-conflict" and .ok == false and .code == 412' "$result"; }
+wait_for 'DELETE conflict protected by server' delete_conflicted
+wait_for 'refresh after DELETE conflict' ready
+jq -e --arg u "$one_url" '.tasks[] | select(.id == $u) | .base.title == "Changed before deletion"' "$snapshot" >/dev/null
+one_tag="$(jq -r --arg u "$one_url" '.tasks[] | select(.id == $u) | .etag' "$snapshot")"
+send "$(jq -cn --arg u "$one_url" --arg e "$one_tag" --argjson r "$one_rid" \
+    '{kind:"delete",token:"delete-once",scope:"all",id:$u,etag:$e,rid:$r}')"
+wait_for 'delete one-off task' success delete-once
+wait_for 'refresh after one-off deletion' ready
+jq -e '(.tasks | length) == 1 and .tasks[0].overrides[0].done == true' "$snapshot" >/dev/null
+
 if grep -Ei 'caldav-tasks.*(chunk error|runtime error|budget exceeded|unknown prop|invalid prop|unexpectedly)' "$temp"/noctalia*.log; then
     exit 1
 fi
-printf '%s\n' 'Noctalia/Radicale smoke test passed: discovery, task creation, completion, panels, conflict, schedule change, restart.'
+printf '%s\n' 'Noctalia/Radicale smoke test passed: discovery, creation, completion, panels, scrolling, conflicts, schedule change, restart, occurrence and whole-task deletion.'

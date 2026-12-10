@@ -15,9 +15,10 @@ local selected = today
 local statsYear, statsMonth = day.parts(today)
 local tab, opened = "agenda", false
 local choosing = false
-local editor, flash, pending, monthCache, yearCache
+local editor, deleting, flash, pending, monthCache, yearCache
 local editorId, serial, ticks = 0, 0, 0
 local events = {}
+local weekStart = 1 -- Monday; replaced with LC_TIME's first weekday below.
 local render
 
 local function label(text, size, color, options)
@@ -73,16 +74,6 @@ local function refreshEvents()
 	end
 end
 
-local function eventCount(date)
-	local count = 0
-	for _, event in ipairs(events) do
-		if date >= event.first and date <= event.last then
-			count += 1
-		end
-	end
-	return count
-end
-
 local function busy()
 	return pending ~= nil or status.phase == "loading" or status.phase == "saving" or status.phase == "syncing"
 end
@@ -112,7 +103,7 @@ local function jump(date)
 	if not date then
 		return
 	end
-	selected, editor, flash = date, nil, nil
+	selected, editor, deleting, flash = date, nil, nil, nil
 	render()
 end
 
@@ -129,10 +120,20 @@ end
 local function monthRows(year, month)
 	if not monthCache or monthCache.year ~= year or monthCache.month ~= month then
 		local first = day.of(year, month, 1)
-		local grid = first - day.weekday(first) + 1
-		monthCache = { year = year, month = month, data = tasks.range(snapshot.tasks or {}, grid, grid + 41) }
+		-- Covers either a Sunday-first or a Monday-first calendar.
+		local grid = first - 6
+		monthCache = { year = year, month = month, data = tasks.range(snapshot.tasks or {}, grid, grid + 47) }
 	end
 	return monthCache.data
+end
+
+local function dateText(date, pattern)
+	-- These are calendar dates, not instants in the user's zone.
+	return noctalia.formatTime(pattern, date * 86400 + 43200, "UTC")
+end
+
+local function selectedTitle()
+	return dateText(selected, noctalia.dateFormat())
 end
 
 local function header()
@@ -153,7 +154,7 @@ local function header()
 		table.insert(children, 3, icon("list", tr("action.lists"), function()
 			choosing = not choosing
 			render()
-		end, not busy() and not editor))
+		end, not busy() and not editor and not deleting))
 	end
 	return ui.column({ gap = 10 }, {
 		row(children),
@@ -161,14 +162,14 @@ local function header()
 			button(tr("tab.agenda"), function()
 				tab = "agenda"
 				render()
-			end, { glyph = "calendar", variant = tab == "agenda" and "primary" or "secondary", flexGrow = 1 }),
+			end, { glyph = "calendar", variant = tab == "agenda" and "primary" or "ghost", flexGrow = 1 }),
 			button(tr("tab.stats"), function()
 				if tab ~= "stats" then
 					openStats()
 				end
 				render()
-			end, { glyph = "chart-bar", variant = tab == "stats" and "primary" or "secondary", flexGrow = 1 }),
-		}),
+			end, { glyph = "chart-bar", variant = tab == "stats" and "primary" or "ghost", flexGrow = 1 }),
+		}, { fill = SURFACE, radius = 8, gap = 2, align = "center" }),
 	})
 end
 
@@ -199,7 +200,7 @@ local function infoCards(children)
 		local choices = { headline(tr("state.choose")) }
 		for _, entry in ipairs(status.choices) do
 			table.insert(choices, button(entry.name, function()
-				editor, flash, choosing = nil, nil, false
+				editor, deleting, flash, choosing = nil, nil, nil, false
 				command({ kind = "choose", url = entry.url })
 			end, { key = entry.url, selected = snapshot.url == entry.url, variant = "ghost", enabled = not busy(), contentAlign = "start" }))
 		end
@@ -207,27 +208,33 @@ local function infoCards(children)
 	end
 end
 
-local function calendar()
+local function calendar(showEvents)
 	local y, m = day.parts(selected)
 	local first = day.of(y, m, 1)
-	local firstCell = first - day.weekday(first) + 1
+	local firstCell = first - (day.weekday(first) - weekStart) % 7
 	local last = day.of(y, m, day.daysInMonth(y, m))
 	local range = monthRows(y, m)
-	local navigable = not pending and not editor
+	local navigable = not pending and not editor and not deleting
 	local parts = {
+		ui.column({
+			tooltip = tr("action.today"), onClick = navigable and function() jump(today) end or nil,
+		}, { label(dateText(today, noctalia.dateFormat()), 14, "secondary", { maxLines = 1 }) }),
 		row({
-			headline(monthName(y, m), 18),
-			spacer(),
-			button(tr("action.today"), function() jump(today) end, { variant = "ghost", enabled = navigable }),
 			icon("chevron-left", tr("action.prev_month"), function() jump(day.month(selected, -1)) end, navigable and first > day.of(1900, 1, 1)),
+			ui.column({
+				flexGrow = 1, width = 0, align = "center", justify = "center",
+				tooltip = tr("action.today"), onClick = navigable and function() jump(today) end or nil,
+			}, { label(dateText(first, "%B %Y"), 18, nil, { fontWeight = "bold", maxLines = 1, textAlign = "center" }) }),
 			icon("chevron-right", tr("action.next_month"), function() jump(day.month(selected, 1)) end, navigable and last < day.of(9998, 12, 31)),
 		}),
 	}
 	local names = {}
-	for i = 1, 7 do
-		names[i] = label(tr("weekday." .. i), 11, MUTED, { textAlign = "center", flexGrow = 1, width = 0 })
+	for i = 0, 6 do
+		local weekday = (weekStart + i - 1) % 7 + 1
+		names[i + 1] = label(dateText(firstCell + i, "%a"), 11, weekday >= 6 and "secondary" or MUTED,
+			{ textAlign = "center", flexGrow = 1, width = 0, maxLines = 1 })
 	end
-	table.insert(parts, row(names, { gap = 4 }))
+	table.insert(parts, row(names, { gap = 4, height = 18 }))
 	for week = 0, 5 do
 		local cells = {}
 		for weekday = 0, 6 do
@@ -240,24 +247,40 @@ local function calendar()
 					completed += 1
 				end
 			end
-			local eventTotal = eventCount(date)
+			local dots, eventTotal = {}, 0
+			for _, event in ipairs(events) do
+				if date >= event.first and date <= event.last then
+					eventTotal += 1
+					if #dots < 2 and date >= first and date <= last then
+						table.insert(dots, ui.box({ width = 4, height = 4, radius = 2,
+							fill = event.item.colorHex ~= "" and event.item.colorHex or "secondary" }))
+					end
+				end
+			end
 			local active = date == selected
-			local fill = if active then "primary_container" elseif date == today then "secondary_container" else "surface_container_high"
-			local fg = if active then "on_primary_container" elseif date == today then "on_secondary_container" elseif date < first or date > last then MUTED else "on_surface"
-			local dot = if count > 0 then (if completed == count then "tertiary" else ACCENT) elseif eventTotal > 0 then "secondary" else fill
+			local outside = date < first or date > last
+			local fg = if active then "on_primary" elseif date == today then ACCENT elseif outside then MUTED else "on_surface"
+			if count > 0 and not outside then
+				table.insert(dots, ui.box({ width = 4, height = 4, radius = 2, fill = completed == count and "tertiary" or ACCENT }))
+			end
 			table.insert(cells, ui.column({
-				key = day.iso(date), align = "center", justify = "center", gap = 2, flexGrow = 1, width = 0, height = 32,
-				fill = fill, radius = 8, border = date == today and ACCENT or fill, borderWidth = 1,
+				key = day.iso(date), align = "center", justify = "center", gap = 2, flexGrow = 1, width = 0, height = 38,
 				tooltip = tr("day.tooltip", { date = day.iso(date), done = completed, total = count, events = eventTotal }),
 				onClick = navigable and function() jump(date) end or nil,
 			}, {
-				label(tostring(number), 13, fg, { textAlign = "center", fontWeight = active and "bold" or "medium" }),
-				ui.box({ width = 4, height = 4, radius = 2, fill = dot }),
+				ui.column({
+					width = 30, height = 30, align = "center", justify = "center", radius = 6,
+					fill = active and ACCENT or nil, opacity = outside and 0.65 or 1,
+				}, { label(tostring(number), 14, fg, { textAlign = "center", fontWeight = outside and "normal" or "bold" }) }),
+				row(dots, { width = 30, height = 4, justify = "center", align = "center", gap = 2 }),
 			}))
 		end
 		table.insert(parts, row(cells, { gap = 4 }))
 	end
-	return card(parts, { fill = SURFACE, radius = 14, padding = 10, gap = 5 })
+	return card(parts, {
+		key = "calendar", fill = SURFACE, radius = 12, border = "outline_variant", borderWidth = 1,
+		padding = 10, gap = 6, width = 0, flexGrow = showEvents and 3 or 1,
+	})
 end
 
 local function startEditor(source)
@@ -269,8 +292,52 @@ local function startEditor(source)
 		source = source, title = source and source.title or "", date = day.iso(date), freq = "ONCE",
 		weekdays = weekdays, scope = "one", id = editorId,
 	}
-	flash = nil
+	flash, deleting = nil, nil
 	render()
+end
+
+local function startDelete(source)
+	if not canWrite() or source.readOnly then
+		return
+	end
+	deleting = { source = source, scope = source.recurring and "one" or "all" }
+	editor, flash = nil, nil
+	render()
+end
+
+local function deleteForm()
+	local current = deleting
+	local source = current.source
+	local parts = {
+		row({
+			headline(tr("delete.title")), spacer(),
+			icon("x", tr("action.cancel"), function() deleting, flash = nil, nil; render() end, not busy()),
+		}),
+		label(source.title ~= "" and source.title or tr("agenda.untitled"), 14, nil, { fontWeight = "medium", maxLines = 2 }),
+	}
+	if source.recurring then
+		table.insert(parts, row({
+			button(tr("delete.one"), function() current.scope = "one"; render() end,
+				{ selected = current.scope == "one", enabled = not busy(), flexGrow = 1 }),
+			button(tr("delete.all"), function() current.scope = "all"; render() end,
+				{ selected = current.scope == "all", enabled = not busy(), flexGrow = 1 }),
+		}))
+	end
+	table.insert(parts, label(tr(source.recurring and current.scope == "one" and "delete.one_hint" or "delete.all_hint"),
+		12, MUTED, { maxLines = 3 }))
+	table.insert(parts, row({
+		spacer(),
+		button(tr("action.cancel"), function() deleting, flash = nil, nil; render() end, { enabled = not busy() }),
+		button(tr("action.delete"), function()
+			if canWrite() then
+				send({ kind = "delete", id = source.id, etag = source.etag, rid = source.rid, scope = current.scope })
+			end
+		end, { glyph = "trash", variant = "destructive", enabled = canWrite() }),
+	}))
+	return card(parts, {
+		key = "delete-confirm", fill = "surface_container_high", radius = 10, padding = 10, gap = 8,
+		border = "error/0.5", borderWidth = 1,
+	})
 end
 
 local function setScope(scope)
@@ -355,39 +422,85 @@ local function editForm()
 	return card(parts, { key = "editor:" .. tostring(current.id), fill = SURFACE, radius = 14, padding = 12, gap = 8 })
 end
 
+local function eventsCard()
+	local list = {}
+	local timeFormat = noctalia.getSetting("calendar.event_time_format") or noctalia.timeFormat()
+	for _, event in ipairs(events) do
+		if selected >= event.first and selected <= event.last then
+			local item = event.item
+			local time = item.allDay and tr("agenda.all_day") or noctalia.formatTime(timeFormat, math.floor(item.startMs / 1000))
+			local details = {
+				label(item.title ~= "" and item.title or tr("agenda.events"), 14, nil, { maxLines = 2, fontWeight = "medium" }),
+				label(time, 12, MUTED, { maxLines = 1 }),
+			}
+			if item.location and item.location ~= "" then
+				table.insert(details, label(item.location, 12, MUTED, { maxLines = 2 }))
+			end
+			if item.calendarName and item.calendarName ~= "" then
+				table.insert(details, label(item.calendarName, 11, MUTED, { maxLines = 1 }))
+			end
+			table.insert(list, row({
+				ui.box({ width = 4, height = 16, radius = 2, fill = item.colorHex ~= "" and item.colorHex or "secondary" }),
+				ui.column({ width = 0, flexGrow = 1, gap = 3 }, details),
+			}, { key = item.id .. ":" .. tostring(item.startMs), align = "start", gap = 8, paddingV = 4 }))
+		end
+	end
+	if #list == 0 then
+		table.insert(list, label(tr("agenda.no_events"), 13, MUTED, { maxLines = 3 }))
+	end
+	return card({
+		label(dateText(selected, noctalia.getSetting("calendar.event_date_format") or noctalia.dateFormat()),
+			14, nil, { fontWeight = "bold", maxLines = 1 }),
+		ui.scroll({ flexGrow = 1, gap = 8, key = "events:" .. tostring(selected) }, list),
+		label(tr("agenda.events_read_only"), 11, MUTED, { maxLines = 2 }),
+	}, {
+		key = "events", width = 0, flexGrow = 2, fill = SURFACE, radius = 12,
+		border = "outline_variant", borderWidth = 1, padding = 12, gap = 12,
+	})
+end
+
 local function agenda(children)
-	local y, m, d = day.parts(selected)
+	local y, m = day.parts(selected)
 	local range = monthRows(y, m)
 	local visible = range[selected] or {}
-	table.insert(children, calendar())
-	if editor then
-		table.insert(children, editForm())
+	local showEvents = noctalia.getConfig("show_events") ~= false
+	local top = { calendar(showEvents) }
+	if showEvents then
+		table.insert(top, eventsCard())
 	end
+	table.insert(children, row(top, { key = "calendar-events", height = 374, align = "stretch", gap = 12 }))
+	local taskParts = {}
 	local complete = 0
 	for _, task in ipairs(visible) do
 		if task.done then
 			complete += 1
 		end
 	end
-	table.insert(children, row({
+	table.insert(taskParts, row({
 		ui.column({ flexGrow = 1, gap = 2 }, {
-			headline(tr("agenda.date", { day = string.format("%02d", d), month = tr("month." .. m), month_number = string.format("%02d", m), year = y })),
+			headline(tr("agenda.tasks")),
+			label(selectedTitle(), 12, MUTED, { maxLines = 1 }),
 			label(tr("agenda.progress", { done = complete, total = #visible }), 12, MUTED),
 		}),
-		button(tr("action.add"), function() startEditor(nil) end, { glyph = "plus", variant = "primary", enabled = canWrite() and not editor }),
+		button(tr("action.add"), function() startEditor(nil) end, { glyph = "plus", variant = "primary", enabled = canWrite() and not editor and not deleting }),
 	}))
+	if deleting then
+		table.insert(taskParts, deleteForm())
+	elseif editor then
+		table.insert(taskParts, editForm())
+	end
 	if #visible == 0 then
-		table.insert(children, card({ label(tr(snapshot.url and "agenda.empty" or "agenda.connect"), 13, MUTED, { maxLines = 3 }) }))
+		table.insert(taskParts, label(tr(snapshot.url and "agenda.empty" or "agenda.connect"), 13, MUTED, { maxLines = 3 }))
 	else
 		for _, task in ipairs(visible) do
 			local name = task.title ~= "" and task.title or tr("agenda.untitled")
-			local enabled = canWrite() and not editor and not task.readOnly
+			local enabled = canWrite() and not editor and not deleting and not task.readOnly
 			local caption = task.readOnly and tr("agenda.unsupported") or (task.recurring and tr("agenda.habit") or nil)
 			local text = { label(name, 14, task.done and MUTED or "on_surface", { maxLines = 2, fontWeight = "medium" }) }
 			if caption then
 				table.insert(text, label(caption, 11, MUTED, { maxLines = 1 }))
 			end
-			table.insert(children, row({
+			table.insert(taskParts, row({
 				ui.button({
 					glyph = task.done and "checkbox" or "square", tooltip = tr(task.done and "action.uncheck" or "action.check"),
 					variant = task.done and "primary" or "ghost", controlSize = "sm", width = 34, enabled = enabled,
@@ -397,25 +510,14 @@ local function agenda(children)
 				}),
 				ui.column({ flexGrow = 1, gap = 2 }, text),
 				icon("pencil", tr("action.edit"), function() startEditor(task) end, enabled),
-			}, { key = task.id .. ":" .. tostring(task.rid), fill = SURFACE, radius = 10, padding = 7, gap = 8, align = "center" }))
+				icon("trash", tr("action.delete"), function() startDelete(task) end, enabled),
+			}, { key = task.id .. ":" .. tostring(task.rid), fill = "surface_container_high", radius = 10, padding = 7, gap = 8, align = "center" }))
 		end
 	end
-	local dayEvents = {}
-	for _, event in ipairs(events) do
-		if selected >= event.first and selected <= event.last and #dayEvents < 10 then
-			local item = event.item
-			local time = item.allDay and tr("agenda.all_day") or noctalia.formatTime(noctalia.timeFormat(), math.floor(item.startMs / 1000))
-			table.insert(dayEvents, row({
-				ui.box({ width = 4, height = 16, radius = 2, fill = item.colorHex ~= "" and item.colorHex or "secondary" }),
-				label(time, 11, MUTED),
-				label(item.title, 13, nil, { maxLines = 1, flexGrow = 1 }),
-			}))
-		end
-	end
-	if #dayEvents > 0 then
-		table.insert(dayEvents, 1, headline(tr("agenda.events"), 14))
-		table.insert(children, card(dayEvents))
-	end
+	table.insert(children, card(taskParts, {
+		key = "tasks-card", fill = SURFACE, radius = 12, padding = 12, gap = 10,
+		border = "outline_variant", borderWidth = 1,
+	}))
 end
 
 local function heatLevel(count)
@@ -439,7 +541,7 @@ local function heatmap(data)
 				fill = if not inYear then "surface_container" elseif date > today then "surface_container_low" else HEAT[heatLevel(count)],
 				border = date == today and ACCENT or nil, borderWidth = date == today and 1 or 0,
 				tooltip = inYear and tr(date > today and "stats.future" or "stats.cell", { date = day.iso(date), count = count }) or nil,
-				onClick = inYear and not editor and not pending and function()
+				onClick = inYear and not editor and not deleting and not pending and function()
 					tab = "agenda"
 					jump(date)
 				end or nil,
@@ -541,7 +643,7 @@ local function statistics(children)
 			}))
 		end
 	end
-	table.insert(children, card(streaks))
+	table.insert(children, card(streaks, { key = "stats-streaks", fill = SURFACE, radius = 14, padding = 12, gap = 8 }))
 end
 
 function render()
@@ -555,9 +657,13 @@ function render()
 	else
 		statistics(children)
 	end
-	panel.render(ui.column({ gap = 10 }, {
+	local reveal = tab == "agenda" and (deleting and "delete-confirm" or editor and ("editor:" .. tostring(editor.id))) or nil
+	-- Without flexGrow on the root, it measures itself at the full content
+	-- height. Its scroll child then also grows, escaping the host panel instead
+	-- of getting a bounded viewport (especially with larger fonts).
+	panel.render(ui.column({ flexGrow = 1, gap = 10, clip = true }, {
 		header(),
-		ui.scroll({ flexGrow = 1, gap = 8, key = tab, revealKey = editor and tab == "agenda" and ("editor:" .. tostring(editor.id)) or nil }, children),
+		ui.scroll({ flexGrow = 1, gap = 8, key = tab, revealKey = reveal }, children),
 	}))
 end
 
@@ -595,14 +701,14 @@ end
 noctalia.state.watch(shared.status, function(value)
 	status = value or {}
 	if status.phase == "setup" then
-		pending, editor = nil, nil
+		pending, editor, deleting = nil, nil, nil
 	end
 	render()
 end)
 noctalia.state.watch(shared.snapshot, function(value)
 	snapshot = value or { tasks = {} }
-	if not snapshot.url and pending then
-		pending, editor = nil, nil
+	if not snapshot.url then
+		pending, editor, deleting = nil, nil, nil
 	end
 	monthCache, yearCache = nil, nil
 	render()
@@ -610,7 +716,9 @@ end)
 noctalia.state.watch(shared.result, function(value)
 	if value and pending and value.token == pending.token then
 		if value.ok then
-			if pending.kind ~= "toggle" then
+			if pending.kind == "delete" then
+				deleting, editor = nil, nil
+			elseif pending.kind ~= "toggle" then
 				local date = value.date or day.parse(pending.date)
 				if date then
 					selected = date
@@ -624,3 +732,20 @@ noctalia.state.watch(shared.result, function(value)
 		render()
 	end
 end)
+
+-- The native calendar also uses LC_TIME, not the UI translation language, to
+-- choose its first weekday. glibc locale exposes both the reference day and
+-- the offset; do not assume the reference is always Sunday.
+if noctalia.commandExists("locale") then
+	noctalia.runAsync({ "locale", "first_weekday", "week-1stday" }, function(result)
+		if result.exitCode == 0 then
+			local offset, reference = result.stdout:match("^%s*(%d+)%s+(%d%d%d%d%d%d%d%d)%s*$")
+			local base = reference and day.parse(reference)
+			local index = tonumber(offset)
+			if base and index and index >= 1 and index <= 7 then
+				weekStart = (day.weekday(base) + index - 2) % 7 + 1
+				render()
+			end
+		end
+	end)
+end
