@@ -9,3 +9,14 @@ description = "Automatically export Noctalia settings to Nix with per-path exclu
 plugin_api = 43
 tags = ["service", "shortcut", "nixos", "utility"]
 dependencies = ["nix", "coreutils"]
+
+[[plugin]]
+id = "blockedste899/caldav-tasks"
+name = "CalDAV Tasks"
+version = "0.1.0"
+author = "BlockedSte899"
+license = "MIT"
+icon = "calendar-check"
+description = "All-day tasks, recurring habits, and completion statistics synced over CalDAV."
+plugin_api = 55
+tags = ["calendar", "tasks", "habit-tracker", "widget", "service"]

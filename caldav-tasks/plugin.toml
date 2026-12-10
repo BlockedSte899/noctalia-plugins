@@ -1,0 +1,65 @@
+id = "blockedste899/caldav-tasks"
+name = "CalDAV Tasks"
+version = "0.1.0"
+author = "BlockedSte899"
+license = "MIT"
+icon = "calendar-check"
+description = "All-day tasks, recurring habits, and completion statistics synced over CalDAV."
+plugin_api = 55
+tags = ["calendar", "tasks", "habit-tracker", "widget", "service"]
+
+[[setting]]
+key = "server_url"
+type = "string"
+label_key = "settings.server"
+description_key = "settings.server_hint"
+default = ""
+
+[[setting]]
+key = "username"
+type = "string"
+label_key = "settings.username"
+default = ""
+
+[[setting]]
+key = "password_file"
+type = "file"
+label_key = "settings.password"
+description_key = "settings.password_hint"
+default = ""
+
+[[setting]]
+key = "collection_url"
+type = "string"
+label_key = "settings.collection"
+description_key = "settings.collection_hint"
+default = ""
+
+[[setting]]
+key = "refresh_minutes"
+type = "int"
+label_key = "settings.refresh"
+default = 5
+min = 1
+max = 60
+
+[[setting]]
+key = "show_events"
+type = "bool"
+label_key = "settings.events"
+description_key = "settings.events_hint"
+default = true
+
+[[widget]]
+id = "tasks"
+entry = "widget.luau"
+
+[[panel]]
+id = "agenda"
+entry = "panel.luau"
+width = 620
+height = 700
+
+[[service]]
+id = "sync"
+entry = "service.luau"

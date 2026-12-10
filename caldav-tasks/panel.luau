@@ -1,0 +1,626 @@
+--!nonstrict
+local day = require("./lib/day.luau")
+local shared = require("./lib/shared.luau")
+local stats = require("./lib/stats.luau")
+local tasks = require("./lib/tasks.luau")
+
+local tr = noctalia.tr
+local FREQUENCIES = { "ONCE", "DAILY", "WEEKLY", "MONTHLY", "YEARLY" }
+local SURFACE, MUTED, ACCENT = "surface_container", "on_surface_variant", "primary"
+local HEAT = { "surface_container_highest", "primary/0.22", "primary/0.42", "primary/0.68", "primary" }
+local snapshot = noctalia.state.get(shared.snapshot) or { tasks = {} }
+local status = noctalia.state.get(shared.status) or {}
+local today = shared.today()
+local selected = today
+local statsYear, statsMonth = day.parts(today)
+local tab, opened = "agenda", false
+local choosing = false
+local editor, flash, pending, monthCache, yearCache
+local editorId, serial, ticks = 0, 0, 0
+local events = {}
+local render
+
+local function label(text, size, color, options)
+	local props = options or {}
+	props.text, props.fontSize, props.color = text, size, color or "on_surface"
+	return ui.label(props)
+end
+
+local function headline(text, size)
+	return label(text, size or 16, nil, { fontWeight = "semibold" })
+end
+
+local function icon(glyph, hint, callback, enabled)
+	return ui.button({
+		glyph = glyph, tooltip = hint, variant = "ghost", controlSize = "sm",
+		enabled = enabled ~= false, onClick = callback, width = 32,
+	})
+end
+
+local function button(text, callback, options)
+	local props = options or {}
+	props.text, props.onClick = text, callback
+	props.controlSize = props.controlSize or "sm"
+	return ui.button(props)
+end
+
+local function row(children, props)
+	return ui.row(props or { align = "center", gap = 8 }, children)
+end
+
+local function card(children, options)
+	return ui.column(options or { fill = SURFACE, radius = 14, padding = 12, gap = 8 }, children)
+end
+
+local function spacer()
+	return ui.spacer({ flexGrow = 1 })
+end
+
+local function localDay(ts)
+	return day.parse(noctalia.formatTime("%Y-%m-%d", ts))
+end
+
+local function refreshEvents()
+	events = {}
+	if noctalia.getConfig("show_events") ~= false then
+		for _, event in ipairs(noctalia.calendarEvents() or {}) do
+			local start = localDay(math.floor(event.startMs / 1000))
+			local stop = localDay(math.floor(math.max(event.startMs, event.endMs - 1) / 1000))
+			if start and stop then
+				table.insert(events, { item = event, first = start, last = stop })
+			end
+		end
+	end
+end
+
+local function eventCount(date)
+	local count = 0
+	for _, event in ipairs(events) do
+		if date >= event.first and date <= event.last then
+			count += 1
+		end
+	end
+	return count
+end
+
+local function busy()
+	return pending ~= nil or status.phase == "loading" or status.phase == "saving" or status.phase == "syncing"
+end
+
+local function canWrite()
+	return status.phase == "ready" and status.writable == true and pending == nil
+end
+
+local function command(cmd)
+	noctalia.state.set(shared.command, cmd)
+end
+
+local function send(cmd)
+	serial += 1
+	cmd.token = tostring(noctalia.nowMs()) .. ":" .. tostring(serial)
+	pending, flash = cmd, nil
+	command(cmd)
+	render()
+end
+
+local function errorText(key, code)
+	local text = tr("error." .. key)
+	return code and code >= 400 and (text .. " (HTTP " .. tostring(code) .. ")") or text
+end
+
+local function jump(date)
+	if not date then
+		return
+	end
+	selected, editor, flash = date, nil, nil
+	render()
+end
+
+local function openStats()
+	local y, m = day.parts(selected)
+	local thisYear = day.parts(today)
+	tab, statsYear, statsMonth = "stats", math.min(y, thisYear), m
+end
+
+local function monthName(y, m)
+	return tr("month." .. tostring(m)) .. " " .. tostring(y)
+end
+
+local function monthRows(year, month)
+	if not monthCache or monthCache.year ~= year or monthCache.month ~= month then
+		local first = day.of(year, month, 1)
+		local grid = first - day.weekday(first) + 1
+		monthCache = { year = year, month = month, data = tasks.range(snapshot.tasks or {}, grid, grid + 41) }
+	end
+	return monthCache.data
+end
+
+local function header()
+	local children = {
+		ui.glyph({ name = "calendar-check", size = 22, color = ACCENT }),
+		ui.column({ flexGrow = 1, gap = 1 }, {
+			headline(tr("app.title"), 19),
+			label(status.name or tr("app.subtitle"), 12, MUTED, { maxLines = 1 }),
+		}),
+		icon("refresh", tr("action.refresh"), function()
+			flash = nil
+			command({ kind = "refresh" })
+			render()
+		end, not busy()),
+		icon("settings", tr("action.settings"), function() noctalia.openSettings() end),
+	}
+	if #(status.choices or {}) > 1 and status.phase ~= "choose" then
+		table.insert(children, 3, icon("list", tr("action.lists"), function()
+			choosing = not choosing
+			render()
+		end, not busy() and not editor))
+	end
+	return ui.column({ gap = 10 }, {
+		row(children),
+		row({
+			button(tr("tab.agenda"), function()
+				tab = "agenda"
+				render()
+			end, { glyph = "calendar", variant = tab == "agenda" and "primary" or "secondary", flexGrow = 1 }),
+			button(tr("tab.stats"), function()
+				if tab ~= "stats" then
+					openStats()
+				end
+				render()
+			end, { glyph = "chart-bar", variant = tab == "stats" and "primary" or "secondary", flexGrow = 1 }),
+		}),
+	})
+end
+
+local function infoCards(children)
+	local phase = status.phase or "loading"
+	if flash then
+		table.insert(children, card({
+			label(errorText(flash.error, flash.code), 13, "error", { maxLines = 3 }),
+		}))
+	end
+	if phase == "setup" or phase == "error" then
+		local items = { label(errorText(status.error or "setup", status.code), 13, phase == "error" and "error" or MUTED, { maxLines = 4 }) }
+		if snapshot.url and phase == "error" then
+			table.insert(items, label(tr("state.stale"), 12, MUTED, { maxLines = 2 }))
+		else
+			table.insert(items, button(tr("action.settings"), function() noctalia.openSettings() end, { variant = "secondary" }))
+		end
+		table.insert(children, card(items))
+	elseif phase ~= "ready" and phase ~= "choose" then
+		table.insert(children, label(tr("state." .. phase), 12, MUTED, { maxLines = 2 }))
+	elseif not status.writable then
+		table.insert(children, label(tr("state.read_only"), 12, MUTED, { maxLines = 2 }))
+	end
+	if (snapshot.skipped or 0) > 0 then
+		table.insert(children, label(tr("state.skipped", { count = snapshot.skipped }), 12, MUTED, { maxLines = 2 }))
+	end
+	if #(status.choices or {}) > 1 and (choosing or phase == "choose") then
+		local choices = { headline(tr("state.choose")) }
+		for _, entry in ipairs(status.choices) do
+			table.insert(choices, button(entry.name, function()
+				editor, flash, choosing = nil, nil, false
+				command({ kind = "choose", url = entry.url })
+			end, { key = entry.url, selected = snapshot.url == entry.url, variant = "ghost", enabled = not busy(), contentAlign = "start" }))
+		end
+		table.insert(children, card(choices))
+	end
+end
+
+local function calendar()
+	local y, m = day.parts(selected)
+	local first = day.of(y, m, 1)
+	local firstCell = first - day.weekday(first) + 1
+	local last = day.of(y, m, day.daysInMonth(y, m))
+	local range = monthRows(y, m)
+	local navigable = not pending and not editor
+	local parts = {
+		row({
+			headline(monthName(y, m), 18),
+			spacer(),
+			button(tr("action.today"), function() jump(today) end, { variant = "ghost", enabled = navigable }),
+			icon("chevron-left", tr("action.prev_month"), function() jump(day.month(selected, -1)) end, navigable and first > day.of(1900, 1, 1)),
+			icon("chevron-right", tr("action.next_month"), function() jump(day.month(selected, 1)) end, navigable and last < day.of(9998, 12, 31)),
+		}),
+	}
+	local names = {}
+	for i = 1, 7 do
+		names[i] = label(tr("weekday." .. i), 11, MUTED, { textAlign = "center", flexGrow = 1, width = 0 })
+	end
+	table.insert(parts, row(names, { gap = 4 }))
+	for week = 0, 5 do
+		local cells = {}
+		for weekday = 0, 6 do
+			local date = firstCell + week * 7 + weekday
+			local _, _, number = day.parts(date)
+			local count, completed = 0, 0
+			for _, task in ipairs(range[date] or {}) do
+				count += 1
+				if task.done then
+					completed += 1
+				end
+			end
+			local eventTotal = eventCount(date)
+			local active = date == selected
+			local fill = if active then "primary_container" elseif date == today then "secondary_container" else "surface_container_high"
+			local fg = if active then "on_primary_container" elseif date == today then "on_secondary_container" elseif date < first or date > last then MUTED else "on_surface"
+			local dot = if count > 0 then (if completed == count then "tertiary" else ACCENT) elseif eventTotal > 0 then "secondary" else fill
+			table.insert(cells, ui.column({
+				key = day.iso(date), align = "center", justify = "center", gap = 2, flexGrow = 1, width = 0, height = 32,
+				fill = fill, radius = 8, border = date == today and ACCENT or fill, borderWidth = 1,
+				tooltip = tr("day.tooltip", { date = day.iso(date), done = completed, total = count, events = eventTotal }),
+				onClick = navigable and function() jump(date) end or nil,
+			}, {
+				label(tostring(number), 13, fg, { textAlign = "center", fontWeight = active and "bold" or "medium" }),
+				ui.box({ width = 4, height = 4, radius = 2, fill = dot }),
+			}))
+		end
+		table.insert(parts, row(cells, { gap = 4 }))
+	end
+	return card(parts, { fill = SURFACE, radius = 14, padding = 10, gap = 5 })
+end
+
+local function startEditor(source)
+	editorId += 1
+	local date = source and source.date or selected
+	local weekdays = table.create(7, false)
+	weekdays[day.weekday(date)] = true
+	editor = {
+		source = source, title = source and source.title or "", date = day.iso(date), freq = "ONCE",
+		weekdays = weekdays, scope = "one", id = editorId,
+	}
+	flash = nil
+	render()
+end
+
+local function setScope(scope)
+	editor.scope = scope
+	if scope == "future" and editor.source.rule then
+		editor.freq = editor.source.rule.freq
+		editor.weekdays = table.clone(editor.source.rule.weekdays)
+	else
+		editor.freq = "ONCE"
+		editor.weekdays = table.create(7, false)
+		editor.weekdays[day.weekday(editor.source.date)] = true
+	end
+	render()
+end
+
+local function save()
+	if not canWrite() or not editor then
+		return
+	end
+	local source = editor.source
+	send({
+		kind = source and "edit" or "create", id = source and source.id, etag = source and source.etag,
+		rid = source and source.rid, title = editor.title, date = editor.date, freq = editor.freq,
+		weekdays = editor.weekdays, scope = editor.scope,
+	})
+end
+
+local function editForm()
+	local current = editor
+	local source = current.source
+	local active = canWrite()
+	local parts = {
+		row({ headline(tr(source and "edit.title" or "edit.new")), spacer(),
+			icon("x", tr("action.cancel"), function() editor, flash = nil, nil; render() end, not busy()),
+		}),
+		ui.input({
+			key = "title:" .. current.id, value = current.title, placeholder = tr("edit.placeholder"),
+			focus = true, enabled = active,
+			onChange = function(value) current.title = value end,
+			onSubmit = function(value) current.title = value or current.title; save() end,
+		}),
+		row({
+			label(tr("edit.date"), 13),
+			ui.input({
+				key = "date:" .. current.id, value = current.date, placeholder = "YYYY-MM-DD", flexGrow = 1,
+				enabled = active, onChange = function(value) current.date = value end,
+			}),
+		}),
+	}
+	if source and source.recurring and source.canSplit then
+		table.insert(parts, row({
+			button(tr("edit.one"), function() setScope("one") end, { selected = current.scope == "one", enabled = active, flexGrow = 1 }),
+			button(tr("edit.future"), function() setScope("future") end, { selected = current.scope == "future", enabled = active, flexGrow = 1 }),
+		}))
+	end
+	if not source or not source.recurring or current.scope == "future" then
+		local buttons = {}
+		for _, freq in ipairs(FREQUENCIES) do
+			table.insert(buttons, button(tr("repeat." .. freq), function()
+				current.freq = freq
+				if freq == "WEEKLY" and not table.find(current.weekdays, true) then
+					current.weekdays[day.weekday(day.parse(current.date) or selected)] = true
+				end
+				render()
+			end, { selected = current.freq == freq, enabled = active, flexGrow = 1, variant = "ghost", fontSize = 12 }))
+		end
+		table.insert(parts, label(tr("edit.repeat"), 12, MUTED))
+		table.insert(parts, row(buttons, { gap = 3, align = "center" }))
+		if current.freq == "WEEKLY" then
+			local weekdays = {}
+			for i = 1, 7 do
+				table.insert(weekdays, button(tr("weekday." .. i), function()
+					current.weekdays[i] = not current.weekdays[i]
+					render()
+				end, { selected = current.weekdays[i], enabled = active, flexGrow = 1 }))
+			end
+			table.insert(parts, row(weekdays))
+			table.insert(parts, label(tr("edit.weekdays_hint"), 11, MUTED, { maxLines = 2 }))
+		end
+	end
+	table.insert(parts, row({ spacer(), button(tr("action.save"), save, { variant = "primary", glyph = "check", enabled = active }) }))
+	return card(parts, { key = "editor:" .. tostring(current.id), fill = SURFACE, radius = 14, padding = 12, gap = 8 })
+end
+
+local function agenda(children)
+	local y, m, d = day.parts(selected)
+	local range = monthRows(y, m)
+	local visible = range[selected] or {}
+	table.insert(children, calendar())
+	if editor then
+		table.insert(children, editForm())
+	end
+	local complete = 0
+	for _, task in ipairs(visible) do
+		if task.done then
+			complete += 1
+		end
+	end
+	table.insert(children, row({
+		ui.column({ flexGrow = 1, gap = 2 }, {
+			headline(tr("agenda.date", { day = string.format("%02d", d), month = tr("month." .. m), month_number = string.format("%02d", m), year = y })),
+			label(tr("agenda.progress", { done = complete, total = #visible }), 12, MUTED),
+		}),
+		button(tr("action.add"), function() startEditor(nil) end, { glyph = "plus", variant = "primary", enabled = canWrite() and not editor }),
+	}))
+	if #visible == 0 then
+		table.insert(children, card({ label(tr(snapshot.url and "agenda.empty" or "agenda.connect"), 13, MUTED, { maxLines = 3 }) }))
+	else
+		for _, task in ipairs(visible) do
+			local name = task.title ~= "" and task.title or tr("agenda.untitled")
+			local enabled = canWrite() and not editor and not task.readOnly
+			local caption = task.readOnly and tr("agenda.unsupported") or (task.recurring and tr("agenda.habit") or nil)
+			local text = { label(name, 14, task.done and MUTED or "on_surface", { maxLines = 2, fontWeight = "medium" }) }
+			if caption then
+				table.insert(text, label(caption, 11, MUTED, { maxLines = 1 }))
+			end
+			table.insert(children, row({
+				ui.button({
+					glyph = task.done and "checkbox" or "square", tooltip = tr(task.done and "action.uncheck" or "action.check"),
+					variant = task.done and "primary" or "ghost", controlSize = "sm", width = 34, enabled = enabled,
+					onClick = function()
+						send({ kind = "toggle", rid = task.rid, id = task.id, etag = task.etag, done = not task.done })
+					end,
+				}),
+				ui.column({ flexGrow = 1, gap = 2 }, text),
+				icon("pencil", tr("action.edit"), function() startEditor(task) end, enabled),
+			}, { key = task.id .. ":" .. tostring(task.rid), fill = SURFACE, radius = 10, padding = 7, gap = 8, align = "center" }))
+		end
+	end
+	local dayEvents = {}
+	for _, event in ipairs(events) do
+		if selected >= event.first and selected <= event.last and #dayEvents < 10 then
+			local item = event.item
+			local time = item.allDay and tr("agenda.all_day") or noctalia.formatTime(noctalia.timeFormat(), math.floor(item.startMs / 1000))
+			table.insert(dayEvents, row({
+				ui.box({ width = 4, height = 16, radius = 2, fill = item.colorHex ~= "" and item.colorHex or "secondary" }),
+				label(time, 11, MUTED),
+				label(item.title, 13, nil, { maxLines = 1, flexGrow = 1 }),
+			}))
+		end
+	end
+	if #dayEvents > 0 then
+		table.insert(dayEvents, 1, headline(tr("agenda.events"), 14))
+		table.insert(children, card(dayEvents))
+	end
+end
+
+local function heatLevel(count)
+	return if count >= 5 then 5 elseif count >= 3 then 4 elseif count == 2 then 3 elseif count == 1 then 2 else 1
+end
+
+local function heatmap(data)
+	local start = data.first - day.weekday(data.first) + 1
+	local weeks = (data.last - start) // 7 + 1
+	local columns, months = {}, {}
+	for week = 0, weeks - 1 do
+		local _, month = day.parts(math.max(data.first, start + week * 7))
+		months[month] = (months[month] or 0) + 1
+		local cells = {}
+		for weekday = 0, 6 do
+			local date = start + week * 7 + weekday
+			local count = data.counts[date] or 0
+			local inYear = date >= data.first and date <= data.last
+			table.insert(cells, ui.box({
+				key = tostring(date), height = 8, radius = 2,
+				fill = if not inYear then "surface_container" elseif date > today then "surface_container_low" else HEAT[heatLevel(count)],
+				border = date == today and ACCENT or nil, borderWidth = date == today and 1 or 0,
+				tooltip = inYear and tr(date > today and "stats.future" or "stats.cell", { date = day.iso(date), count = count }) or nil,
+				onClick = inYear and not editor and not pending and function()
+					tab = "agenda"
+					jump(date)
+				end or nil,
+			}))
+		end
+		table.insert(columns, ui.column({ flexGrow = 1, width = 0, gap = 2 }, cells))
+	end
+	local axis = {}
+	for month = 1, 12 do
+		local name = tr("month." .. month)
+		local short = name:sub(1, (utf8.offset(name, 4) or #name + 1) - 1)
+		table.insert(axis, ui.column({ flexGrow = months[month] or 1, width = 0 }, {
+			label(short, 10, MUTED, { maxLines = 1 }),
+		}))
+	end
+	local legend = { spacer(), label(tr("stats.less"), 11, MUTED) }
+	for _, color in ipairs(HEAT) do
+		table.insert(legend, ui.box({ width = 9, height = 9, radius = 2, fill = color }))
+	end
+	table.insert(legend, label(tr("stats.more"), 11, MUTED))
+	return card({
+		row({ headline(tr("stats.heatmap")), spacer(), label(tr("stats.total", { count = data.total }), 12, ACCENT) }),
+		row(axis, { gap = 2 }),
+		row(columns, { gap = 2 }),
+		row(legend, { gap = 4, align = "center" }),
+		label(tr("stats.heatmap_hint"), 11, MUTED, { maxLines = 2 }),
+	})
+end
+
+local function weeklyBars(data)
+	local endAt = math.min(data.last, today)
+	local endWeek = endAt - day.weekday(endAt) + 1
+	local counts, peak = {}, 1
+	for week = -11, 0 do
+		local first = endWeek + week * 7
+		local count = 0
+		for date = first, first + 6 do
+			count += data.counts[date] or 0
+		end
+		table.insert(counts, { date = first, count = count })
+		peak = math.max(peak, count)
+	end
+	local bars = {}
+	for i, item in ipairs(counts) do
+		local tooltip = tr("stats.cell", { date = day.iso(item.date), count = item.count })
+		table.insert(bars, ui.column({ flexGrow = 1, width = 0, height = 65, justify = "end", gap = 2, tooltip = tooltip }, {
+			ui.box({ height = math.max(2, math.floor(item.count / peak * 45)), radius = 3, fill = item.count == 0 and HEAT[1] or ACCENT }),
+			label(i % 3 == 1 and day.iso(item.date):sub(6) or " ", 10, MUTED, { textAlign = "center", maxLines = 1 }),
+		}))
+	end
+	return card({
+		headline(tr("stats.weeks")),
+		row(bars, { gap = 4, align = "end" }),
+		label(tr("stats.weeks_hint"), 11, MUTED, { maxLines = 2 }),
+	})
+end
+
+local function statistics(children)
+	local currentYear = day.parts(today)
+	table.insert(children, row({
+		headline(tr("stats.title"), 18), spacer(),
+		icon("chevron-left", tr("stats.prev"), function() statsYear -= 1; render() end, statsYear > 1900),
+		label(tostring(statsYear), 15),
+		icon("chevron-right", tr("stats.next"), function() statsYear += 1; render() end, statsYear < currentYear),
+	}))
+	if not snapshot.url then
+		table.insert(children, card({ label(tr("agenda.connect"), 13, MUTED, { maxLines = 3 }) }))
+		return
+	end
+	if not yearCache or yearCache.year ~= statsYear or yearCache.today ~= today then
+		yearCache = { year = statsYear, today = today, data = stats.year(snapshot.tasks, statsYear, today, localDay) }
+	end
+	local data = yearCache.data
+	local done, total = stats.month(snapshot.tasks, statsYear, statsMonth, today)
+	local ratio = total > 0 and done / total or 0
+	table.insert(children, card({
+		row({
+			ui.ring({ width = 58, height = 58, progress = ratio, thickness = 7, fill = ACCENT, track = HEAT[1] }),
+			ui.column({ flexGrow = 1, gap = 3 }, {
+				headline(monthName(statsYear, statsMonth)),
+				label(total == 0 and tr("stats.no_due") or tr("stats.ratio", { percent = math.floor(ratio * 100 + 0.5), done = done, total = total }),
+					13, MUTED, { maxLines = 2 }),
+			}),
+			icon("chevron-left", tr("action.prev_month"), function() statsMonth -= 1; render() end, statsMonth > 1),
+			icon("chevron-right", tr("action.next_month"), function() statsMonth += 1; render() end, statsMonth < 12),
+		}),
+	}))
+	table.insert(children, heatmap(data))
+	table.insert(children, weeklyBars(data))
+	local streaks = { headline(tr("stats.streaks")), label(tr("stats.streak_hint"), 11, MUTED, { maxLines = 2 }) }
+	if #data.habits == 0 then
+		table.insert(streaks, label(tr("stats.no_habits"), 13, MUTED, { maxLines = 2 }))
+	else
+		for _, habit in ipairs(data.habits) do
+			table.insert(streaks, row({
+				ui.glyph({ name = "flame", size = 15, color = habit.current > 0 and ACCENT or MUTED }),
+				label(habit.title ~= "" and habit.title or tr("agenda.untitled"), 13, nil, { flexGrow = 1, maxLines = 2 }),
+				label(tr("stats.streak", { current = habit.current, best = habit.best }), 12, MUTED),
+			}))
+		end
+	end
+	table.insert(children, card(streaks))
+end
+
+function render()
+	if not opened then
+		return
+	end
+	local children = {}
+	infoCards(children)
+	if tab == "agenda" then
+		agenda(children)
+	else
+		statistics(children)
+	end
+	panel.render(ui.column({ gap = 10 }, {
+		header(),
+		ui.scroll({ flexGrow = 1, gap = 8, key = tab, revealKey = editor and tab == "agenda" and ("editor:" .. tostring(editor.id)) or nil }, children),
+	}))
+end
+
+function onOpen(context)
+	opened, today = true, shared.today()
+	if context == "stats" then
+		openStats()
+	elseif context == "agenda" then
+		tab = "agenda"
+	end
+	refreshEvents()
+	panel.setWantsSecondTicks(true)
+	render()
+end
+
+function onClose()
+	opened = false
+end
+
+function onConfigChanged()
+	refreshEvents()
+	render()
+end
+
+function update()
+	local now = shared.today()
+	ticks += 1
+	if today ~= now or ticks % 30 == 0 then
+		today = now
+		refreshEvents()
+		render()
+	end
+end
+
+noctalia.state.watch(shared.status, function(value)
+	status = value or {}
+	if status.phase == "setup" then
+		pending, editor = nil, nil
+	end
+	render()
+end)
+noctalia.state.watch(shared.snapshot, function(value)
+	snapshot = value or { tasks = {} }
+	if not snapshot.url and pending then
+		pending, editor = nil, nil
+	end
+	monthCache, yearCache = nil, nil
+	render()
+end)
+noctalia.state.watch(shared.result, function(value)
+	if value and pending and value.token == pending.token then
+		if value.ok then
+			if pending.kind ~= "toggle" then
+				local date = value.date or day.parse(pending.date)
+				if date then
+					selected = date
+				end
+				editor = nil
+			end
+		else
+			flash = { error = value.error or "internal", code = value.code }
+		end
+		pending = nil
+		render()
+	end
+end)
