@@ -5,6 +5,10 @@
 -- Programmatic recenter callbacks must never be mistaken for user input.
 local M = {}
 M.padding = 1
+-- The native ScrollView reserves this much space above and below its viewport.
+-- Its content must fit the *inner* height, not the full control height; otherwise
+-- the calendar itself becomes scrollable and its date header can be clipped.
+M.viewportPadding = 8
 
 function M.new()
 	return { revision = 0, armed = false }

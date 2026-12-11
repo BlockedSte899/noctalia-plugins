@@ -105,6 +105,17 @@ end
 function onIpc(kind, payload)
   if kind == "probe-editor" then
     startEditor(nil)
+    local form = editForm()
+    local footer = form.children[#form.children]
+    assert(footer.props.key == "date-save")
+    assert(footer.children[2].type == "input" and footer.children[2].props.key == "date:" .. editor.id)
+    assert(footer.children[3].type == "button" and footer.children[3].props.text == tr("action.save"))
+    assert(form.children[3].props.text == tr("edit.repeat"))
+  elseif kind == "probe-next-month" then
+    changeMonth(1)
+  elseif kind == "probe-old-result" then
+    pending = { token = "old-view-save", kind = "create", date = day.iso(day.month(today, 1)), openRevision = openRevision - 1 }
+    noctalia.state.set(shared.result, { token = pending.token, ok = true, date = day.month(today, 1) })
   elseif kind == "probe-editor-cancel" then
     editor = nil
     monthWheel.reset(wheel)
@@ -143,12 +154,13 @@ function onIpc(kind, payload)
   elseif kind == "probe-state" then
     noctalia.writeFile(noctalia.getenv("CALDAV_TASKS_TEST_DIR") .. "/ui-state.json", noctalia.json.encode({
       selected = selected, month = dateText(selected, "%Y-%m"), hovered = hovered, wheel = wheel,
-      tab = tab, token = payload, editing = editor ~= nil,
+      tab = tab, token = payload, editing = editor ~= nil, pending = pending ~= nil,
     }))
   elseif not opened or kind ~= ("probe-" .. tab) then
     return
   end
-  noctalia.writeFile(noctalia.getenv("CALDAV_TASKS_TEST_DIR") .. "/" .. kind, "ok")
+  noctalia.writeFile(noctalia.getenv("CALDAV_TASKS_TEST_DIR") .. "/" .. kind,
+    noctalia.json.encode({ selected = selected, tab = tab }))
 end
 EOF
 cat >> "$temp/source/caldav-tasks/plugin.toml" <<'EOF'
@@ -274,6 +286,19 @@ capture agenda
 if [[ "${CALDAV_TEST_POINTER:-0}" == 1 ]]; then
     python3 "$root/tests/pointer.py"
 fi
+wait_for 'navigate away from the current month' panel_probe next-month
+jq -e --argjson today "$rid" '.selected != $today' "$temp/probe-next-month" >/dev/null
+noctalia msg panel-close blockedste899/caldav-tasks:agenda >/dev/null
+rm -- "$temp/probe-agenda"
+noctalia msg panel-open blockedste899/caldav-tasks:agenda >/dev/null
+wait_for 'agenda after reopening' panel_probe agenda
+jq -e --argjson today "$rid" '.selected == $today and .tab == "agenda"' "$temp/probe-agenda" >/dev/null
+wait_for 'late result from the previous view' panel_probe old-result
+old_result_ignored() {
+    noctalia msg plugin blockedste899/caldav-tasks:agenda all probe-state reopen >/dev/null
+    jq -e --argjson today "$rid" '.token == "reopen" and .selected == $today and .pending == false' "$temp/ui-state.json"
+}
+wait_for 'late save does not change the reopened selection' old_result_ignored
 wait_for 'events card' panel_probe events
 umbriel settle >/dev/null
 capture events
@@ -296,6 +321,11 @@ if ! wait_for 'bounded statistics viewport and reachable last card' scrolled_to_
 fi
 umbriel settle >/dev/null
 capture stats-bottom
+noctalia msg panel-close blockedste899/caldav-tasks:agenda >/dev/null
+rm -- "$temp/probe-agenda"
+noctalia msg panel-open blockedste899/caldav-tasks:agenda >/dev/null
+wait_for 'default open from statistics selects today in the agenda' panel_probe agenda
+jq -e --argjson today "$rid" '.selected == $today and .tab == "agenda"' "$temp/probe-agenda" >/dev/null
 noctalia msg panel-close blockedste899/caldav-tasks:agenda >/dev/null
 
 # An out-of-band client changes the resource without the plugin polling yet.

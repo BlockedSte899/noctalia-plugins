@@ -141,6 +141,7 @@ x = int(os.environ.get("CALDAV_TEST_POINTER_X", "470"))
 y = int(os.environ.get("CALDAV_TEST_POINTER_Y", "270"))
 pointer.move(x, y, width, height)
 state = until(lambda s: s["hovered"].get("key", "").startswith("day:"))
+assert state["wheel"].get("maximum", 0) <= 2.01, f"The calendar has a vertically scrollable body: {state}"
 original = state["selected"]
 original_month = state["month"]
 year, month = map(int, original_month.split("-"))
@@ -163,6 +164,7 @@ pointer.wheel(1)
 state = until(lambda s: s["month"] == following_month)
 pointer.wheel(-1)
 state = until(lambda s: s["month"] == original_month)
+assert state["wheel"].get("maximum", 0) <= 2.01, state
 if state["selected"] != original:  # e.g. January 31 -> February 28 -> January 28
     command("plugin", "blockedste899/caldav-tasks:agenda", "all", "probe-today")
     until(lambda s: s["selected"] == original)

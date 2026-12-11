@@ -18,7 +18,7 @@ local statsYear, statsMonth = day.parts(today)
 local tab, opened = "agenda", false
 local choosing = false
 local editor, deleting, flash, pending, monthCache, yearCache
-local editorId, serial, ticks = 0, 0, 0
+local editorId, serial, ticks, openRevision = 0, 0, 0, 0
 local events = {}
 local weekStart = 1 -- Monday; replaced with LC_TIME's first weekday below.
 local hovered = hover.new(2000)
@@ -93,6 +93,7 @@ end
 local function send(cmd)
 	serial += 1
 	cmd.token = tostring(noctalia.nowMs()) .. ":" .. tostring(serial)
+	cmd.openRevision = openRevision
 	pending, flash = cmd, nil
 	command(cmd)
 	render()
@@ -353,11 +354,12 @@ local function calendar(showEvents)
 		table.insert(parts, row(cells, { gap = 4 }))
 	end
 	local centerKey = "month-center:" .. tostring(wheel.revision)
-	local bodyHeight = calendarBodyHeight()
+	local viewportHeight = calendarBodyHeight()
+	local bodyHeight = viewportHeight - monthWheel.viewportPadding * 2
 	local uiScale = tonumber(noctalia.getSetting("accessibility.ui_scale")) or 1
 	local wheelPadding = monthWheel.padding / math.max(0.1, uiScale)
 	local viewport = ui.scroll({
-		key = "month-wheel", height = bodyHeight, flexGrow = 1, onScroll = "onCalendarScroll", revealKey = centerKey,
+		key = "month-wheel", height = viewportHeight, flexGrow = 1, onScroll = "onCalendarScroll", revealKey = centerKey,
 	}, {
 		ui.box({ height = wheelPadding }),
 		ui.column({ key = centerKey, height = bodyHeight, gap = 6 }, parts),
@@ -366,8 +368,8 @@ local function calendar(showEvents)
 	-- This viewport is an input adapter, not a scrollable month grid. Cover
 	-- its native scrollbar lane; a negative gap overlaps only that chrome.
 	local wheelArea = row({
-		viewport, ui.box({ width = 16, height = bodyHeight, fill = SURFACE }),
-	}, { gap = -16, height = bodyHeight })
+		viewport, ui.box({ width = 16, height = viewportHeight, fill = SURFACE }),
+	}, { gap = -16, height = viewportHeight })
 	return card({ wheelArea }, {
 		key = "calendar", fill = SURFACE, radius = 12, border = "outline_variant", borderWidth = 1,
 		padding = 10, width = 0, flexGrow = showEvents and 3 or 1,
@@ -476,13 +478,6 @@ local function editForm()
 			onChange = function(value) current.title = value end,
 			onSubmit = function(value) current.title = value or current.title; save() end,
 		}),
-		row({
-			label(tr("edit.date"), 13),
-			ui.input({
-				key = "date:" .. current.id, value = current.date, placeholder = "YYYY-MM-DD", flexGrow = 1,
-				enabled = active, onChange = function(value) current.date = value end,
-			}),
-		}),
 	}
 	if source and source.recurring and source.canSplit then
 		table.insert(parts, row({
@@ -515,7 +510,14 @@ local function editForm()
 			table.insert(parts, label(tr("edit.weekdays_hint"), 11, MUTED, { maxLines = 2 }))
 		end
 	end
-	table.insert(parts, row({ spacer(), button(tr("action.save"), save, { variant = "primary", glyph = "check", enabled = active }) }))
+	table.insert(parts, row({
+		label(tr("edit.date"), 12, MUTED),
+		ui.input({
+			key = "date:" .. current.id, value = current.date, placeholder = "YYYY-MM-DD", flexGrow = 1,
+			enabled = active, onChange = function(value) current.date = value end,
+		}),
+		button(tr("action.save"), save, { variant = "primary", glyph = "check", enabled = active }),
+	}, { key = "date-save", gap = 8, align = "center" }))
 	return card(parts, { key = "editor:" .. tostring(current.id), fill = SURFACE, radius = 14, padding = 12, gap = 8 })
 end
 
@@ -772,9 +774,13 @@ end
 
 function onOpen(context)
 	opened, today = true, shared.today()
+	openRevision += 1
+	clearHover()
+	monthWheel.reset(wheel)
+	selected, editor, deleting, flash, choosing = today, nil, nil, nil, false
 	if context == "stats" then
 		openStats()
-	elseif context == "agenda" then
+	else
 		tab = "agenda"
 	end
 	refreshEvents()
@@ -830,7 +836,7 @@ noctalia.state.watch(shared.result, function(value)
 		if value.ok then
 			if pending.kind == "delete" then
 				deleting, editor = nil, nil
-			elseif pending.kind ~= "toggle" then
+			elseif pending.kind ~= "toggle" and pending.openRevision == openRevision then
 				local date = value.date or day.parse(pending.date)
 				if date then
 					selected = date
