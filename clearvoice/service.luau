@@ -21,7 +21,13 @@ function onConfigChanged()
 		startup = {}
 		if mode == "remove" then
 			noctalia.state.set("status", { cleaning = true })
+		else
+			local raw = noctalia.readFile(path)
+			local previous = raw and noctalia.json.decode(raw)
+			cfg.preferences = (previous and previous.preferences) or { input = {}, output = {} }
+			noctalia.state.set("preferences", cfg.preferences)
 		end
+		cfg.prioritize = nil
 	end
 	if mode ~= "run" then return end
 	local input, output = noctalia.getConfig("input"), noctalia.getConfig("output")
@@ -36,9 +42,15 @@ function onConfigChanged()
 	cfg.threads = noctalia.getConfig("threads")
 	cfg.source = noctalia.getConfig("source")
 	cfg.sink = noctalia.getConfig("sink")
+	local wasEnabled = cfg.prioritize
+	cfg.prioritize = noctalia.getConfig("prioritize")
+	cfg.fallback = noctalia.getConfig("fallback")
 	cfg.models = noctalia.getConfig("models")
 	if cfg.models == "" then cfg.models = dir .. "/models" end
 	save()
+	if wasEnabled == false and cfg.prioritize then
+		noctalia.togglePanel("blockedste899/clearvoice:devices")
+	end
 end
 
 local function toggle(channel)
@@ -132,6 +144,12 @@ function update()
 end
 
 onConfigChanged()
+noctalia.state.watch("setPreferences", function(preferences)
+	if mode ~= "run" or not cfg.prioritize then return end
+	cfg.preferences = preferences
+	save()
+	noctalia.state.set("preferences", preferences)
+end)
 noctalia.state.watch("toggle", function(request) toggle(request.channel) end)
 noctalia.setUpdateInterval(2000)
 update()

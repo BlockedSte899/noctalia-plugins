@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from audio import BUS, MIC, OUT, Router, physical
+from audio import BUS, MIC, OUT, Router, device_list, physical
 
 
 def device(name, api="", priority=0):
@@ -49,6 +49,49 @@ class RoutingTest(unittest.TestCase):
             physical("missing", MIC, sources)
         with self.assertRaises(ValueError):
             physical("", MIC, {MIC: self.mic, "easyeffects_source": self.sources[1]})
+
+    def test_priority_filters_and_fallback(self):
+        sources = {d.name: d for d in self.sources}
+        self.assertEqual([d["name"] for d in device_list(sources)],
+                         ["alsa_input.internal", "bluez_input.headset"])
+        order = [{"id": "absent"}, {"id": "bluez_input.headset"}]
+        self.assertEqual(physical("", "alsa_input.internal", sources, order), "bluez_input.headset")
+        del sources["bluez_input.headset"]
+        self.assertEqual(physical("", "easyeffects_source", sources, order), "alsa_input.internal")
+        with self.assertRaises(ValueError):
+            physical("", MIC, sources, order, fallback=False)
+        self.assertEqual(physical("", MIC, sources, [], fallback=False), "alsa_input.internal")
+
+    def test_live_reconnect_only_restarts_changed_output(self):
+        pulse = Mock()
+        self.mic.state = "running"
+        pulse.source_list.return_value = self.sources
+        pulse.server_info.return_value = SimpleNamespace(default_source_name=MIC, default_sink_name=OUT)
+        speaker = device("alsa_output.internal", "alsa")
+        virtual = device(OUT)
+        virtual.index = 10
+        sinks = [device(BUS), virtual, speaker]
+        pulse.sink_list.return_value = sinks
+        pulse.sink_input_list.return_value = [SimpleNamespace(sink=10, corked=False)]
+        router = Router(pulse)
+        cfg = dict(input=False, output=False, block=20, device="cpu", algorithm="fast",
+                   quality="fp32", prioritize=True, preferences={
+                       "input": [{"id": "alsa_input.internal"}],
+                       "output": [{"id": "bluez:AA:BB"}, {"id": speaker.name}],
+                   })
+        with patch("audio.Stream", side_effect=lambda key, *args: Mock(key=key, stats={}, error=None)) as stream:
+            self.assertEqual(router.update(cfg)["selected"]["output"], speaker.name)
+            mic_stream = router.streams["input"]
+            for suffix in (1, 2):
+                headset = device(f"bluez_output.headset.{suffix}", "bluez5")
+                headset.proplist["device.string"] = "AA:BB"
+                sinks.append(headset)
+                self.assertEqual(router.update(cfg)["selected"]["output"], "bluez:AA:BB")
+                self.assertEqual(stream.call_args.args[3], headset.name)
+                sinks.remove(headset)
+                self.assertEqual(router.update(cfg)["selected"]["output"], speaker.name)
+            self.assertIs(router.streams["input"], mic_stream)
+            mic_stream.close.assert_not_called()
 
 
 if __name__ == "__main__":

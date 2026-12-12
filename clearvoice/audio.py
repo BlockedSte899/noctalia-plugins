@@ -102,31 +102,53 @@ class Stream:
             self.thread.join()
 
 
-def physical(requested, default, devices):
-    def usable(name):
-        return name in devices and not name.startswith("clearvoice_") and not name.endswith(".monitor")
+def hardware(devices):
+    return {d.name: d for d in devices.values()
+            if not d.name.startswith("clearvoice_") and not d.name.endswith(".monitor")
+            and d.proplist.get("device.api") and d.proplist.get("node.virtual") != "true"
+            and d.proplist.get("device.class") not in ("monitor", "filter")}
+
+
+def device_id(device):
+    # PipeWire may renumber Bluetooth nodes when a headset reconnects.
+    props = device.proplist
+    if props.get("device.api") == "bluez5" and props.get("device.string"):
+        return "bluez:" + props["device.string"]
+    return device.name
+
+
+def device_list(devices):
+    return [{"id": device_id(d), "label": getattr(d, "description", None) or d.name,
+             "name": d.name} for d in hardware(devices).values()]
+
+
+def physical(requested, default, devices, priorities=None, fallback=True):
+    candidates = hardware(devices)
+    if priorities is not None:
+        for preference in priorities:
+            for d in candidates.values():
+                if device_id(d) == preference["id"]:
+                    return d.name
+        if priorities and not fallback:
+            raise ValueError("No preferred audio device connected")
+        requested = ""
 
     requested = requested.strip()
     if requested:
-        if not usable(requested):
+        if requested not in devices or requested.startswith("clearvoice_") or requested.endswith(".monitor"):
             raise ValueError(f"Select a physical audio device: {requested}")
         return requested
-    if usable(default):
+    if default in candidates:
         return default
 
-    # When ClearVoice is the system default, avoid feeding a virtual filter
-    # (e.g. EasyEffects monitoring ClearVoice) back into its own input.
-    hardware = [d for d in devices.values() if usable(d.name)
-                and d.proplist.get("device.api")
-                and d.proplist.get("node.virtual") != "true"]
-    if not hardware:
+    if not candidates:
         raise ValueError("Select a physical device in ClearVoice settings")
 
     def rank(d):
         # Opening a Bluetooth mic can switch stereo headphones to headset mode.
         return (not d.name.startswith("bluez_input."), int(d.proplist.get("priority.session", 0)))
 
-    return max(hardware, key=rank).name
+    return max(candidates.values(), key=rank).name
 
 
 class Router:
@@ -168,6 +190,8 @@ class Router:
             "output": any(s.sink == sinks[OUT].index and not s.corked for s in p.sink_input_list()),
         }
         status = {k: cfg[k] for k in ("input", "output", "block")}
+        status["devices"] = {"input": device_list(sources), "output": device_list(sinks)}
+        status["selected"] = {}
         device = cfg["device"]
         if device != "cpu":
             device += str(cfg["gpu"])
@@ -176,17 +200,25 @@ class Router:
         for channel in used:
             try:
                 targets = None
-                if used[channel]:
-                    if channel == "input":
-                        targets = (physical(cfg["source"], defaults.default_source_name, sources), BUS)
-                    else:
-                        targets = (OUT + ".monitor", physical(cfg["sink"], defaults.default_sink_name, sinks))
+                if used[channel] or cfg.get("prioritize"):
+                    mic = channel == "input"
+                    devices = sources if mic else sinks
+                    order = None
+                    if cfg.get("prioritize"):
+                        order = cfg.get("preferences", {}).get(channel) or []
+                    name = physical(cfg.get("source" if mic else "sink", ""),
+                                    defaults.default_source_name if mic else defaults.default_sink_name,
+                                    devices, order, cfg.get("fallback", True))
+                    status["selected"][channel] = device_id(devices[name])
+                    if used[channel]:
+                        targets = (name, BUS) if mic else (OUT + ".monitor", name)
                 status[channel + "_stats"] = self.route(channel, cfg, used[channel], targets)
             except Exception as error:
                 if channel in self.streams:
                     self.streams.pop(channel).close()
-                status[channel + "_error"] = f"{channel}: {error}"
-                status["error"] = status[channel + "_error"]
+                if used[channel]:
+                    status[channel + "_error"] = f"{channel}: {error}"
+                    status["error"] = status[channel + "_error"]
         status["both_stats"] = {k: max(status.get(c + "_stats", {}).get(k, 0) for c in used)
                                 for k in ("ms", "before", "after")}
         return status

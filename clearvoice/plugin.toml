@@ -1,6 +1,6 @@
 id = "blockedste899/clearvoice"
 name = "ClearVoice"
-version = "0.1.2"
+version = "0.1.3"
 author = "BlockedSte899"
 license = "MIT"
 icon = "microphone"
@@ -98,11 +98,27 @@ label_key = "threads"
 visible_when = {key = "algorithm", values = ["fast", "dpdf"]}
 
 [[setting]]
+key = "prioritize"
+type = "bool"
+default = false
+label_key = "prioritize"
+description_key = "prioritize_hint"
+
+[[setting]]
+key = "fallback"
+type = "bool"
+default = true
+label_key = "fallback"
+description_key = "fallback_hint"
+visible_when = {key = "prioritize", values = ["true"]}
+
+[[setting]]
 key = "source"
 type = "string"
 default = ""
 label_key = "source"
 description_key = "source_hint"
+visible_when = {key = "prioritize", values = ["false"]}
 
 [[setting]]
 key = "sink"
@@ -110,6 +126,7 @@ type = "string"
 default = ""
 label_key = "sink"
 description_key = "sink_hint"
+visible_when = {key = "prioritize", values = ["false"]}
 
 [[setting]]
 key = "models"
@@ -139,6 +156,12 @@ options = [
 [[service]]
 id = "audio"
 entry = "service.luau"
+
+[[panel]]
+id = "devices"
+entry = "devices.luau"
+width = 540
+height = 510
 
 [[shortcut]]
 id = "clearvoice"
