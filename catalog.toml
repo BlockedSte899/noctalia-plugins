@@ -20,3 +20,15 @@ icon = "calendar-check"
 description = "All-day tasks, recurring habits, and completion statistics synced over CalDAV."
 plugin_api = 55
 tags = ["calendar", "tasks", "habit-tracker", "widget", "service"]
+
+[[plugin]]
+id = "blockedste899/clearvoice"
+name = "ClearVoice"
+version = "0.1.0"
+author = "BlockedSte899"
+license = "MIT"
+icon = "microphone"
+description = "Virtual call devices with independent microphone and speaker noise suppression."
+plugin_api = 55
+tags = ["audio", "shortcut", "service"]
+dependencies = ["pacat", "flock"]

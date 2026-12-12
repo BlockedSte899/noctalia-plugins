@@ -1,0 +1,205 @@
+"""PipeWire-Pulse routing and streaming worker, owned by Noctalia.runStream."""
+
+import fcntl
+import json
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+from contextlib import ExitStack
+
+import numpy as np
+import pulsectl
+
+import engines
+
+
+BUS = "clearvoice_bus"
+MIC = "clearvoice_microphone"
+OUT = "clearvoice_speakers"
+MODULES = [
+    ("module-null-sink", f"sink_name={BUS} channels=1 channel_map=mono "
+     "sink_properties='device.description=\"ClearVoice Bus\" priority.session=1 node.hidden=true'"),
+    ("module-remap-source", f"source_name={MIC} master={BUS}.monitor channels=1 channel_map=mono "
+     "source_properties='device.description=\"ClearVoice Microphone\" priority.session=1'"),
+    ("module-null-sink", f"sink_name={OUT} channels=1 channel_map=mono "
+     "sink_properties='device.description=\"ClearVoice Speakers\" priority.session=1'"),
+]
+
+
+def install(pulse, stack):
+    # Recover modules left behind by an unclean termination.
+    for name, args in reversed(MODULES):
+        for module in pulse.module_list():
+            if module.name == name and module.argument == args:
+                pulse.module_unload(module.index)
+    for name, args in MODULES:
+        index = pulse.module_load(name, args)
+        stack.callback(pulse.module_unload, index)
+
+
+def stop(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+class Stream:
+    def __init__(self, key, cfg, source, sink, enabled):
+        self.key = key
+        self.error = None
+        self.stats = {}
+        with ExitStack() as startup:
+            model = engines.create(cfg) if enabled else None
+            if model:
+                startup.callback(model.close)
+            self.thread = None
+            startup.callback(self.join)
+            rate = model.rate if model else 48000
+            size = rate * cfg["block"] // 1000
+            common = ["pacat", "--raw", "--format=float32le", "--channels=1",
+                      f"--rate={rate}", "--latency-msec=20", "--client-name=ClearVoice",
+                      "--property=node.dont-reconnect=true"]
+            record = subprocess.Popen([*common, "--record", "--device", source],
+                                      stdout=subprocess.PIPE)
+            startup.callback(stop, record)
+            play = subprocess.Popen([*common, "--playback", "--device", sink],
+                                    stdin=subprocess.PIPE)
+            startup.callback(stop, play)
+            self.thread = threading.Thread(target=self.run, daemon=True,
+                                           args=(record.stdout, play.stdin, size, model))
+            self.thread.start()
+            self.stack = startup.pop_all()
+
+    def run(self, reader, writer, size, model):
+        try:
+            with reader, writer:
+                while True:
+                    raw = reader.read(size * 4)
+                    if len(raw) != size * 4:
+                        raise EOFError("Audio capture stopped")
+                    samples = np.frombuffer(raw, dtype="<f4")
+                    start = time.perf_counter()
+                    clean = model.process(samples) if model else samples
+                    elapsed = (time.perf_counter() - start) * 1000
+                    writer.write(np.asarray(clean, dtype="<f4").tobytes() if model else raw)
+                    writer.flush()
+                    self.stats = {"ms": elapsed, "before": int(100 * np.max(np.abs(samples))),
+                                  "after": int(100 * np.max(np.abs(clean)))}
+        except Exception as error:
+            self.error = str(error)
+
+    def close(self):
+        self.stack.close()
+
+    def join(self):
+        if self.thread and self.thread.ident:
+            self.thread.join()
+
+
+def physical(requested, default, devices):
+    name = requested.strip() or default
+    if name not in devices or name.startswith("clearvoice_") or name.endswith(".monitor"):
+        raise ValueError(f"Select a physical audio device: {name}")
+    return name
+
+
+class Router:
+    def __init__(self, pulse):
+        self.pulse = pulse
+        self.streams = {}
+
+    def close(self):
+        for stream in self.streams.values():
+            stream.close()
+        self.streams.clear()
+
+    def route(self, channel, cfg, used, targets):
+        enabled = cfg[channel]
+        stream = self.streams.get(channel)
+        key = (targets, cfg["block"], enabled)
+        if enabled:
+            key += tuple(cfg[k] for k in ("algorithm", "quality", "device", "gpu", "threads", "models"))
+        if stream and (not used or key != stream.key or stream.error):
+            error = stream.error
+            self.streams.pop(channel).close()
+            if error and used and key == stream.key:
+                raise RuntimeError(error)
+            stream = None
+        if used and not stream:
+            stream = self.streams[channel] = Stream(key, cfg, *targets, enabled)
+        return stream.stats if stream else {}
+
+    def update(self, cfg):
+        p = self.pulse
+        sources = {s.name: s.index for s in p.source_list()}
+        sinks = {s.name: s.index for s in p.sink_list()}
+        if MIC not in sources or OUT not in sinks or BUS not in sinks:
+            raise RuntimeError("ClearVoice virtual device missing")
+        defaults = p.server_info()
+        used = {
+            "input": any(s.source == sources.get(MIC) and not s.corked for s in p.source_output_list()),
+            "output": any(s.sink == sinks.get(OUT) and not s.corked for s in p.sink_input_list()),
+        }
+        status = {k: cfg[k] for k in ("input", "output", "block")}
+        device = cfg["device"]
+        if device != "cpu":
+            device += str(cfg["gpu"])
+        status["engine"] = ("RNNoise CPU" if cfg["algorithm"] == "rnnoise" else
+                            f"{cfg['algorithm']} {cfg['quality']} {device}".upper())
+        for channel in used:
+            try:
+                targets = None
+                if used[channel]:
+                    if channel == "input":
+                        targets = (physical(cfg["source"], defaults.default_source_name, sources), BUS)
+                    else:
+                        targets = (OUT + ".monitor", physical(cfg["sink"], defaults.default_sink_name, sinks))
+                status[channel + "_stats"] = self.route(channel, cfg, used[channel], targets)
+            except Exception as error:
+                if channel in self.streams:
+                    self.streams.pop(channel).close()
+                status[channel + "_error"] = f"{channel}: {error}"
+                status["error"] = status[channel + "_error"]
+        status["both_stats"] = {k: max(status.get(c + "_stats", {}).get(k, 0) for c in used)
+                                for k in ("ms", "before", "after")}
+        return status
+
+
+def main(path):
+    done = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: done.set())
+    with path.with_suffix(".lock").open("w") as lock, ExitStack() as stack:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pulse = stack.enter_context(pulsectl.Pulse("ClearVoice"))
+        install(pulse, stack)
+        router = Router(pulse)
+        stack.callback(router.close)
+        start, cpu = None, 0
+        while not done.is_set():
+            try:
+                cfg = json.loads(path.read_text())
+            except FileNotFoundError:
+                # The settings service requests shutdown by removing the config.
+                break
+            except json.JSONDecodeError:
+                done.wait(0.1)
+                continue
+            for k in ("block", "threads", "gpu"):
+                cfg[k] = int(cfg[k])
+            status = router.update(cfg)
+            now, usage = time.monotonic(), time.process_time()
+            status["cpu"] = 100 * (usage - cpu) / (now - start) if start else 0
+            print(json.dumps(status), flush=True)
+            start, cpu = now, usage
+            done.wait(0.5)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))

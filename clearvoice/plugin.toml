@@ -1,0 +1,153 @@
+id = "blockedste899/clearvoice"
+name = "ClearVoice"
+version = "0.1.0"
+author = "BlockedSte899"
+license = "MIT"
+icon = "microphone"
+description = "Virtual call devices with independent microphone and speaker noise suppression."
+plugin_api = 55
+tags = ["audio", "shortcut", "service"]
+dependencies = ["pacat", "flock"]
+
+[[setting]]
+key = "input"
+type = "bool"
+default = true
+label_key = "input"
+description_key = "startup"
+
+[[setting]]
+key = "output"
+type = "bool"
+default = false
+label_key = "output"
+description_key = "startup"
+
+[[setting]]
+key = "metric"
+type = "select"
+default = "cpu"
+label_key = "metric"
+options = [
+  {value = "name", label_key = "name"},
+  {value = "cpu", label_key = "cpu"},
+  {value = "ms", label_key = "ms"},
+  {value = "block", label_key = "block"},
+  {value = "level", label_key = "level"},
+  {value = "engine", label_key = "engine"}
+]
+
+[[setting]]
+key = "algorithm"
+type = "select"
+default = "fast"
+label_key = "algorithm"
+options = [
+  {value = "fast", label_key = "fast"},
+  {value = "dpdf", label_key = "dpdf"},
+  {value = "rnnoise", label_key = "rnnoise"}
+]
+
+[[setting]]
+key = "quality"
+type = "select"
+default = "fp32"
+label_key = "quality"
+options = [{value = "fp32", label_key = "fp32"}, {value = "qint8", label_key = "int8"}]
+visible_when = {key = "algorithm", values = ["fast", "dpdf"]}
+
+[[setting]]
+key = "block"
+type = "int"
+min = 10
+max = 100
+step = 10
+default = 20
+label_key = "block"
+description_key = "latency"
+
+[[setting]]
+key = "device"
+type = "select"
+default = "cpu"
+label_key = "device"
+options = [
+  {value = "cpu", label_key = "processor"},
+  {value = "cuda", label_key = "cuda"},
+  {value = "openvino", label_key = "openvino"}
+]
+visible_when = {key = "algorithm", values = ["fast", "dpdf"]}
+
+[[setting]]
+key = "gpu"
+type = "int"
+min = 0
+max = 15
+default = 0
+label_key = "gpu"
+description_key = "gpu_hint"
+visible_when = {key = "device", values = ["cuda", "openvino"]}
+
+[[setting]]
+key = "threads"
+type = "int"
+min = 1
+max = 8
+default = 1
+label_key = "threads"
+visible_when = {key = "algorithm", values = ["fast", "dpdf"]}
+
+[[setting]]
+key = "source"
+type = "string"
+default = ""
+label_key = "source"
+description_key = "source_hint"
+
+[[setting]]
+key = "sink"
+type = "string"
+default = ""
+label_key = "sink"
+description_key = "sink_hint"
+
+[[setting]]
+key = "models"
+type = "folder"
+default = ""
+label_key = "models"
+description_key = "models_hint"
+
+[[setting]]
+key = "python"
+type = "file"
+default = ""
+label_key = "python"
+description_key = "python_hint"
+
+[[setting]]
+key = "storage"
+type = "select"
+default = "run"
+label_key = "storage"
+description_key = "storage_hint"
+options = [
+  {value = "run", label_key = "run"},
+  {value = "remove", label_key = "remove"}
+]
+
+[[service]]
+id = "audio"
+entry = "service.luau"
+
+[[shortcut]]
+id = "clearvoice"
+entry = "master.luau"
+
+[[shortcut]]
+id = "mic-filter"
+entry = "mic.luau"
+
+[[shortcut]]
+id = "output-filter"
+entry = "output.luau"
