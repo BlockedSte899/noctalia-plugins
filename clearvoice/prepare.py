@@ -35,7 +35,7 @@ def prepare(root, blocks):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--models", type=Path, default=Path.home() / ".local/share/clearvoice/models")
+    parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--blocks", type=int, nargs="+", choices=range(10, 101, 10),
                         default=range(10, 101, 10))
     args = parser.parse_args()

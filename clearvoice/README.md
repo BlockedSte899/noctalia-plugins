@@ -25,10 +25,23 @@ noctalia msg plugins enable blockedste899/clearvoice
 `nix-build` с `<nixpkgs>` и `runtime.nix`, на других системах — `python3 -m venv`
 (рекомендуется Python 3.13). Скрипт ставит CPU-версию ONNX Runtime, скачивает
 модель, сверяет SHA-256 и готовит варианты FP32 и INT8. Для экспорта временно
-устанавливаются PyTorch CPU и ONNX. Файлы остаются в `~/.local/share/clearvoice`.
-Обработка звонков локальная. Если установка не удалась, проверь
-`~/.local/share/clearvoice/install.log`, устрани причину и выключи и снова
-включи плагин для повторной попытки.
+устанавливаются PyTorch CPU и ONNX. Обработка звонков локальная.
+
+## Расположение файлов
+
+Все постоянные данные ClearVoice находятся в каталоге `noctalia.pluginDataDir()`.
+По умолчанию это `~/.local/state/noctalia/plugins/data/blockedste899/clearvoice/`.
+Если расположение данных Noctalia изменено, плагин использует фактический путь.
+
+- `models/` — модели ONNX.
+- `packages/` и `runtime` — пакеты Python и ссылка на окружение в Nix Store;
+  на других дистрибутивах используется `venv/`.
+- `audio.json`, `audio.lock` — рабочая конфигурация и блокировка.
+- `install.log` — журнал установки. При ошибке проверь журнал и перезапусти плагин.
+
+При переходе с версии 0.1.0 плагин копирует готовые модели из
+`~/.local/share/clearvoice/`, если они доступны, и создаёт окружение по новому пути.
+Старая установка сохраняется до явной очистки данных.
 
 ## Удаление данных
 
@@ -36,9 +49,8 @@ noctalia msg plugins enable blockedste899/clearvoice
 **Удалить данные и остановить**. Звук через виртуальные устройства прервётся.
 Дождись уведомления об удалении, особенно если ещё идёт установка.
 
-Плагин освобождает устройства, удаляет собственные модели, окружение Python,
-ссылку на сборку Nix и журнал из `~/.local/share/clearvoice/`, а также
-`audio.json` и `audio.lock` из каталога данных плагина в Noctalia.
+Плагин освобождает устройства и удаляет перечисленные выше файлы, включая
+файлы старой установки, если она обнаружена по `install.log`.
 Сторонние модели, внешний интерпретатор, настройки Noctalia и общие кеши
 не удаляются. Освобождением места в Nix Store управляет сборщик мусора Nix.
 
@@ -102,7 +114,7 @@ Noctalia не разрешает плагину записывать значе�
 ```sh
 noctalia plugins lint clearvoice
 sh clearvoice/tests/cleanup.sh
-root="$HOME/.local/share/clearvoice"
+root="$HOME/.local/state/noctalia/plugins/data/blockedste899/clearvoice"
 "$root/runtime/bin/python" -B clearvoice/tests/engines_test.py "$root/models"
 ```
 

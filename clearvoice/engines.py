@@ -41,7 +41,7 @@ class DPDF:
         from fast_dpdfnet import FastDPDFNet
         from fast_dpdfnet.dsp import make_vorbis_window
 
-        root = Path(cfg["models"] or "~/.local/share/clearvoice/models").expanduser()
+        root = Path(cfg["models"]).expanduser()
         fast = cfg["algorithm"] == "fast"
         variant = "bt" if fast else "t1"
         if fast and cfg["quality"] == "qint8":

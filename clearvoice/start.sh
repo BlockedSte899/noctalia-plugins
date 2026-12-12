@@ -1,31 +1,30 @@
 #!/bin/sh
 set -eu
-config=$1
+config=${1:?missing audio config}
+root=$(dirname "$config")
 cd "$(dirname "$0")"
+. ./storage.sh
 # Keep the lock through installation and exec, until audio.py releases its devices.
-exec 9<"$(dirname "$config")"
+exec 9<"$root"
 flock -n 9
 [ -f "$config" ] || exit 0
 if [ -n "${2:-}" ]; then
     exec "$2" -B audio.py "$config"
 fi
-root="$HOME/.local/share/clearvoice"
-mkdir -p "$root"
-
 if [ -f /etc/NIXOS ]; then
     python="$root/runtime/bin/python"
 else
     python="$root/venv/bin/python"
 fi
 
+models_ready() {
+    for name in $model_names; do
+        [ "$name" = dpdfnet_baseline.onnx ] || [ -s "$root/models/$name" ] || return 1
+    done
+}
+
 ready() {
-    [ -x "$python" ] || return 1
-    for model in t1_fp32 t1_qint8 bt_fp32; do
-        [ -s "$root/models/dpdfnet_baseline_$model.onnx" ] || return 1
-    done
-    for n in 1 2 3 4 5 6 7 8 9 10; do
-        [ -s "$root/models/dpdfnet_baseline_bt_t${n}_qint8.onnx" ] || return 1
-    done
+    [ -x "$python" ] && models_ready || return 1
     "$python" -B -c 'import pulsectl, fast_dpdfnet, numpy, onnxruntime'
 }
 
@@ -35,6 +34,17 @@ fi
 
 prepare() {
     export PIP_NO_CACHE_DIR=1
+    # Reuse only generated models from the previous layout. Virtual environments
+    # and Nix GC roots must be created at their final paths.
+    old="$HOME/.local/share/clearvoice"
+    if [ -f "$old/install.log" ] && [ ! -L "$old" ] && [ ! -L "$old/models" ] && [ ! -e "$root/models" ]; then
+        mkdir "$root/models"
+        for name in $model_names; do
+            if [ -f "$old/models/$name" ] && [ ! -L "$old/models/$name" ]; then
+                cp "$old/models/$name" "$root/models/"
+            fi
+        done
+    fi
     if [ -f /etc/NIXOS ]; then
         nix-build runtime.nix --out-link "$root/runtime"
         set -- --target "$root/packages" --upgrade
@@ -46,12 +56,17 @@ prepare() {
     "$python" -m pip install "$@" pulsectl numpy onnxruntime \
         'https://codeload.github.com/suyash-singh101/fast-dpdfnet/tar.gz/87b4d587038bf1c64cc5473da5c1af39cd970329'
 
+    if models_ready; then
+        ready
+        return
+    fi
+
     # PyTorch and ONNX are only needed to convert the checkpoint.
     build=$(mktemp -d)
     trap 'rm -rf "$build"' EXIT
     "$python" -m pip install --target "$build" --index-url https://download.pytorch.org/whl/cpu torch
     "$python" -m pip install --target "$build" onnx
-    PYTHONPATH="$build" "$python" -B prepare.py
+    PYTHONPATH="$build" "$python" -B prepare.py --models "$root/models"
     ready
 }
 

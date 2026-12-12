@@ -37,6 +37,7 @@ function onConfigChanged()
 	cfg.source = noctalia.getConfig("source")
 	cfg.sink = noctalia.getConfig("sink")
 	cfg.models = noctalia.getConfig("models")
+	if cfg.models == "" then cfg.models = dir .. "/models" end
 	save()
 end
 
@@ -117,7 +118,7 @@ function update()
 				noctalia.notify("ClearVoice", noctalia.tr("installing"))
 			elseif s.failed then
 				preparing, paused = false, true
-				s.error = noctalia.tr("install_failed")
+				s.error = noctalia.tr("install_failed") .. " " .. dir .. "/install.log"
 			elseif s.prepared then
 				preparing, prepared = false, true
 				return

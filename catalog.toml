@@ -24,7 +24,7 @@ tags = ["calendar", "tasks", "habit-tracker", "widget", "service"]
 [[plugin]]
 id = "blockedste899/clearvoice"
 name = "ClearVoice"
-version = "0.1.0"
+version = "0.1.1"
 author = "BlockedSte899"
 license = "MIT"
 icon = "microphone"
