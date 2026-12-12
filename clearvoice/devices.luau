@@ -14,13 +14,21 @@ local function action(glyph, hint, callback, enabled)
 	})
 end
 
-local function change(channel, index, destination, device)
+local function change(channel, index, device)
 	local list = order[channel]
 	if device then
-		table.insert(list, { id = device.id, label = device.label })
+		for i, other in ipairs(list) do
+			if other.id == device.id then
+				if i == index then return end
+				list[i] = list[index]
+				break
+			end
+		end
+		list[index] = { id = device.id, label = device.label }
+	elseif list[index] then
+		table.remove(list, index)
 	else
-		local item = table.remove(list, index)
-		if destination then table.insert(list, destination, item) end
+		return
 	end
 	noctalia.state.set("setPreferences", order)
 	render()
@@ -28,57 +36,65 @@ end
 
 local function section(channel, children)
 	local list = order[channel]
-	local online, ranked = {}, {}
-	for _, device in ipairs(devices[channel] or {}) do online[device.id] = device end
+	local online, choices, labels = {}, {}, {}
+	for _, device in ipairs(devices[channel] or {}) do
+		if not online[device.id] then
+			online[device.id] = device
+			labels[device.label] = (labels[device.label] or 0) + 1
+			table.insert(choices, device)
+		end
+	end
+	for _, item in ipairs(list) do
+		if not online[item.id] then table.insert(choices, item) end
+	end
 	table.insert(children, label(tr(channel .. "_devices"), "primary", 16))
 
-	local function row(item, index)
-		local live = online[item.id]
-		local active = selected[channel] == item.id
-		local details = {
-			ui.label({ text = live and live.label or item.label, maxLines = 1,
-				color = active and "primary" or "on_surface", fontSize = 14 }),
-			ui.label({ text = live and live.name or tr("disconnected"), maxLines = 1,
-				color = "on_surface_variant", fontSize = 11 }),
-		}
-		local parts = {
-			label(index and tostring(index) .. "." or "–", "on_surface_variant"),
-			ui.column({ flexGrow = 1, width = 0, gap = 3 }, details),
-		}
-		if active then table.insert(parts, label("✓", "primary", 16)) end
-		if index then
-			table.insert(parts, action("arrow-up", "higher", function()
-				change(channel, index, index - 1)
-			end, index > 1))
-			table.insert(parts, action("arrow-down", "lower", function()
-				change(channel, index, index + 1)
-			end, index < #list))
-			table.insert(parts, action("x", "unrank", function() change(channel, index) end))
-		else
-			table.insert(parts, action("plus", "rank", function()
-				change(channel, nil, nil, item)
-			end))
+	local function row(index)
+		local item = list[index]
+		local active = item and selected[channel] == item.id
+		local options = { tr(index == 1 and #list <= 1 and "automatic" or "none") }
+		local values, current = {}, 0
+		for _, choice in ipairs(choices) do
+			local chosen = item and choice.id == item.id
+			-- Existing rows can swap priorities; the extra row offers unused devices only.
+			local used = false
+			for _, saved in ipairs(list) do
+				if saved.id == choice.id then used = true break end
+			end
+			if item or not used then
+				local text = choice.label
+				if not online[choice.id] then
+					text ..= " · " .. tr("disconnected")
+				elseif labels[text] > 1 then
+					text ..= " · " .. choice.name
+				end
+				table.insert(options, text)
+				table.insert(values, choice)
+				if chosen then current = #values end
+			end
 		end
-		table.insert(children, ui.row({
-			align = "center", gap = 6, padding = 9, radius = 12, fill = "surface_container",
-		}, parts))
+		table.insert(children, ui.row({ align = "center", gap = 8 }, {
+			label(tostring(index) .. ".", "on_surface_variant"),
+			ui.select({
+				key = channel .. tostring(index), options = options, selectedIndex = current,
+				width = 400, enabled = #values > 0,
+				onChange = function(value)
+					change(channel, index, values[tonumber(value)])
+				end,
+			}),
+			label(active and "✓" or "", "primary", 16),
+		}))
 	end
 
-	for i, item in ipairs(list) do
-		ranked[item.id] = true
-		row(item, i)
-	end
-	for _, item in ipairs(devices[channel] or {}) do
-		if not ranked[item.id] then row(item) end
-	end
+	for i = 1, #list + 1 do row(i) end
 	if not next(online) then table.insert(children, label(tr("no_devices"), "on_surface_variant")) end
 end
 
 render = function()
 	if not opened then return end
 	local children = {}
-	section("input", children)
-	section("output", children)
+	if noctalia.getConfig("microphone") == "named" then section("input", children) end
+	if noctalia.getConfig("speakers") == "named" then section("output", children) end
 	panel.render(ui.column({ flexGrow = 1, gap = 10 }, {
 		ui.row({ align = "center", gap = 8 }, {
 			label(tr("prioritize"), "primary", 17),

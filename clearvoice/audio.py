@@ -122,13 +122,36 @@ def device_list(devices):
              "name": d.name} for d in hardware(devices).values()]
 
 
+def device_kind(device):
+    props = device.proplist
+    if props.get("device.api") == "bluez5" or props.get("device.bus") == "bluetooth":
+        return "bluetooth"
+    if "hdmi" in device.name.lower() or "hdmi" in getattr(getattr(device, "port_active", None), "name", ""):
+        return "hdmi"
+    if props.get("device.bus") == "usb" or ".usb-" in device.name:
+        return "usb"
+    if props.get("device.api") == "alsa":
+        return "builtin"
+    return "other"
+
+
+def rank(device):
+    # Opening a Bluetooth mic can switch stereo headphones to headset mode.
+    return (not device.name.startswith("bluez_input."), int(device.proplist.get("priority.session", 0)))
+
+
 def physical(requested, default, devices, priorities=None, fallback=True):
     candidates = hardware(devices)
     if priorities is not None:
         for preference in priorities:
-            for d in candidates.values():
-                if device_id(d) == preference["id"]:
-                    return d.name
+            if "kind" in preference:
+                matches = [d for d in candidates.values() if device_kind(d) == preference["kind"]]
+                if matches:
+                    return max(matches, key=lambda d: (d.name == default, rank(d))).name
+            else:
+                for d in candidates.values():
+                    if device_id(d) == preference["id"]:
+                        return d.name
         if priorities and not fallback:
             raise ValueError("No preferred audio device connected")
         requested = ""
@@ -144,11 +167,24 @@ def physical(requested, default, devices, priorities=None, fallback=True):
     if not candidates:
         raise ValueError("Select a physical device in ClearVoice settings")
 
-    def rank(d):
-        # Opening a Bluetooth mic can switch stereo headphones to headset mode.
-        return (not d.name.startswith("bluez_input."), int(d.proplist.get("priority.session", 0)))
-
     return max(candidates.values(), key=rank).name
+
+
+def resolve_device(cfg, channel, default, devices):
+    requested = cfg.get("source" if channel == "input" else "sink", "")
+    route = cfg.get("routes", {}).get(channel)
+    if not route:
+        # Existing 0.1.3 configuration during an update.
+        route = ["named" if cfg.get("prioritize") else "manual"]
+    if route[0] == "manual":
+        return physical(requested, default, devices)
+    if route[0] == "named":
+        order = cfg.get("preferences", {}).get(channel) or []
+    elif route[0] == "auto":
+        order = []
+    else:
+        order = [{"kind": kind} for kind in dict.fromkeys(route) if kind != "none"]
+    return physical("", default, devices, order, cfg.get("fallback", True))
 
 
 class Router:
@@ -200,15 +236,11 @@ class Router:
         for channel in used:
             try:
                 targets = None
-                if used[channel] or cfg.get("prioritize"):
+                if used[channel] or cfg.get("routes") or cfg.get("prioritize"):
                     mic = channel == "input"
                     devices = sources if mic else sinks
-                    order = None
-                    if cfg.get("prioritize"):
-                        order = cfg.get("preferences", {}).get(channel) or []
-                    name = physical(cfg.get("source" if mic else "sink", ""),
-                                    defaults.default_source_name if mic else defaults.default_sink_name,
-                                    devices, order, cfg.get("fallback", True))
+                    default = defaults.default_source_name if mic else defaults.default_sink_name
+                    name = resolve_device(cfg, channel, default, devices)
                     status["selected"][channel] = device_id(devices[name])
                     if used[channel]:
                         targets = (name, BUS) if mic else (OUT + ".monitor", name)

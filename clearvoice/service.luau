@@ -27,7 +27,7 @@ function onConfigChanged()
 			cfg.preferences = (previous and previous.preferences) or { input = {}, output = {} }
 			noctalia.state.set("preferences", cfg.preferences)
 		end
-		cfg.prioritize = nil
+		cfg.routes = nil
 	end
 	if mode ~= "run" then return end
 	local input, output = noctalia.getConfig("input"), noctalia.getConfig("output")
@@ -42,13 +42,17 @@ function onConfigChanged()
 	cfg.threads = noctalia.getConfig("threads")
 	cfg.source = noctalia.getConfig("source")
 	cfg.sink = noctalia.getConfig("sink")
-	local wasEnabled = cfg.prioritize
-	cfg.prioritize = noctalia.getConfig("prioritize")
+	local previous = cfg.routes
+	cfg.routes = {
+		input = { noctalia.getConfig("microphone"), noctalia.getConfig("microphone_backup") },
+		output = { noctalia.getConfig("speakers"), noctalia.getConfig("speakers_backup") },
+	}
 	cfg.fallback = noctalia.getConfig("fallback")
 	cfg.models = noctalia.getConfig("models")
 	if cfg.models == "" then cfg.models = dir .. "/models" end
 	save()
-	if wasEnabled == false and cfg.prioritize then
+	if previous and ((cfg.routes.input[1] == "named" and previous.input[1] ~= "named")
+		or (cfg.routes.output[1] == "named" and previous.output[1] ~= "named")) then
 		noctalia.togglePanel("blockedste899/clearvoice:devices")
 	end
 end
@@ -145,7 +149,7 @@ end
 
 onConfigChanged()
 noctalia.state.watch("setPreferences", function(preferences)
-	if mode ~= "run" or not cfg.prioritize then return end
+	if mode ~= "run" then return end
 	cfg.preferences = preferences
 	save()
 	noctalia.state.set("preferences", preferences)

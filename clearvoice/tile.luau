@@ -36,7 +36,8 @@ return function(channel, icon, title)
 		noctalia.state.set("toggle", { channel = channel, time = os.clock() })
 	end
 	return click, function()
-		if noctalia.getConfig("prioritize") and noctalia.getConfig("storage") == "run" then
+		local named = noctalia.getConfig("microphone") == "named" or noctalia.getConfig("speakers") == "named"
+		if named and noctalia.getConfig("storage") == "run" then
 			noctalia.togglePanel("blockedste899/clearvoice:devices")
 		else
 			noctalia.openSettings()

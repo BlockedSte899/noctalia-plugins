@@ -1,6 +1,6 @@
 id = "blockedste899/clearvoice"
 name = "ClearVoice"
-version = "0.1.3"
+version = "0.1.4"
 author = "BlockedSte899"
 license = "MIT"
 icon = "microphone"
@@ -8,6 +8,87 @@ description = "Virtual call devices with independent microphone and speaker nois
 plugin_api = 55
 tags = ["audio", "shortcut", "service"]
 dependencies = ["pacat", "flock"]
+
+[[setting]]
+key = "microphone"
+type = "select"
+default = "auto"
+label_key = "mic"
+description_key = "choose_hint"
+options = [
+  {value = "auto", label_key = "automatic"},
+  {value = "builtin", label_key = "builtin_mic"},
+  {value = "bluetooth", label_key = "bluetooth"},
+  {value = "usb", label_key = "usb"},
+  {value = "named", label_key = "by_name"},
+  {value = "manual", label_key = "manual"}
+]
+
+[[setting]]
+key = "microphone_backup"
+type = "select"
+default = "none"
+label_key = "mic_backup"
+visible_when = {key = "microphone", values = ["builtin", "bluetooth", "usb"]}
+options = [
+  {value = "none", label_key = "none"},
+  {value = "builtin", label_key = "builtin_mic"},
+  {value = "bluetooth", label_key = "bluetooth"},
+  {value = "usb", label_key = "usb"}
+]
+
+[[setting]]
+key = "source"
+type = "string"
+default = ""
+label_key = "source"
+description_key = "source_hint"
+visible_when = {key = "microphone", values = ["manual"]}
+
+[[setting]]
+key = "speakers"
+type = "select"
+default = "auto"
+label_key = "speakers"
+description_key = "choose_hint"
+options = [
+  {value = "auto", label_key = "automatic"},
+  {value = "builtin", label_key = "builtin_out"},
+  {value = "bluetooth", label_key = "bluetooth"},
+  {value = "usb", label_key = "usb"},
+  {value = "hdmi", label_key = "hdmi"},
+  {value = "named", label_key = "by_name"},
+  {value = "manual", label_key = "manual"}
+]
+
+[[setting]]
+key = "speakers_backup"
+type = "select"
+default = "none"
+label_key = "speakers_backup"
+visible_when = {key = "speakers", values = ["builtin", "bluetooth", "usb", "hdmi"]}
+options = [
+  {value = "none", label_key = "none"},
+  {value = "builtin", label_key = "builtin_out"},
+  {value = "bluetooth", label_key = "bluetooth"},
+  {value = "usb", label_key = "usb"},
+  {value = "hdmi", label_key = "hdmi"}
+]
+
+[[setting]]
+key = "sink"
+type = "string"
+default = ""
+label_key = "sink"
+description_key = "sink_hint"
+visible_when = {key = "speakers", values = ["manual"]}
+
+[[setting]]
+key = "fallback"
+type = "bool"
+default = true
+label_key = "fallback"
+description_key = "fallback_hint"
 
 [[setting]]
 key = "input"
@@ -96,37 +177,6 @@ max = 8
 default = 1
 label_key = "threads"
 visible_when = {key = "algorithm", values = ["fast", "dpdf"]}
-
-[[setting]]
-key = "prioritize"
-type = "bool"
-default = false
-label_key = "prioritize"
-description_key = "prioritize_hint"
-
-[[setting]]
-key = "fallback"
-type = "bool"
-default = true
-label_key = "fallback"
-description_key = "fallback_hint"
-visible_when = {key = "prioritize", values = ["true"]}
-
-[[setting]]
-key = "source"
-type = "string"
-default = ""
-label_key = "source"
-description_key = "source_hint"
-visible_when = {key = "prioritize", values = ["false"]}
-
-[[setting]]
-key = "sink"
-type = "string"
-default = ""
-label_key = "sink"
-description_key = "sink_hint"
-visible_when = {key = "prioritize", values = ["false"]}
 
 [[setting]]
 key = "models"

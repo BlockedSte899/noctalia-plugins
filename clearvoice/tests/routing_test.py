@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from audio import BUS, MIC, OUT, Router, device_list, physical
+from audio import BUS, MIC, OUT, Router, device_list, physical, resolve_device
 
 
 def device(name, api="", priority=0):
@@ -92,6 +92,34 @@ class RoutingTest(unittest.TestCase):
                 self.assertEqual(router.update(cfg)["selected"]["output"], speaker.name)
             self.assertIs(router.streams["input"], mic_stream)
             mic_stream.close.assert_not_called()
+
+    def test_primary_and_backup_are_independent(self):
+        cfg = {"routes": {"input": ["builtin", "usb"], "output": ["bluetooth", "builtin"]},
+               "fallback": False}
+        usb = device("alsa_input.usb-headset", "alsa", 5000)
+        sources = {d.name: d for d in self.sources + [usb]}
+        self.assertEqual(resolve_device(cfg, "input", usb.name, sources), "alsa_input.internal")
+        del sources["alsa_input.internal"]
+        self.assertEqual(resolve_device(cfg, "input", MIC, sources), usb.name)
+        del sources[usb.name]
+        with self.assertRaises(ValueError):
+            resolve_device(cfg, "input", MIC, sources)
+        sinks = {d.name: d for d in [device("alsa_output.internal", "alsa"),
+                                     device("alsa_output.hdmi-stereo", "alsa", 5000)]}
+        self.assertEqual(resolve_device(cfg, "output", OUT, sinks), "alsa_output.internal")
+        sinks["headset"] = device("headset", "bluez5")
+        self.assertEqual(resolve_device(cfg, "output", OUT, sinks), "headset")
+        cfg["routes"]["output"] = ["auto", "bluetooth"]
+        self.assertEqual(resolve_device(cfg, "output", "alsa_output.internal", sinks), "alsa_output.internal")
+
+    def test_named_list_overrides_stale_manual_setting(self):
+        cfg = {"routes": {"input": ["named", "usb"]}, "source": "missing",
+               "preferences": {"input": [{"id": "bluez_input.headset"}]}}
+        sources = {d.name: d for d in self.sources}
+        self.assertEqual(resolve_device(cfg, "input", MIC, sources), "bluez_input.headset")
+        cfg["routes"]["input"][0] = "manual"
+        with self.assertRaises(ValueError):
+            resolve_device(cfg, "input", MIC, sources)
 
 
 if __name__ == "__main__":
