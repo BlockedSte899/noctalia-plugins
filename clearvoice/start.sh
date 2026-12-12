@@ -11,6 +11,7 @@ flock -n 9
 if [ -n "${2:-}" ]; then
     exec "$2" -B audio.py "$config"
 fi
+export CLEARVOICE_DATA="$root"
 if [ -f /etc/NIXOS ]; then
     python="$root/runtime/bin/python"
 else

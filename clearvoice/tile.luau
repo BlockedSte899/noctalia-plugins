@@ -12,6 +12,10 @@ return function(channel, icon, title)
 			label = noctalia.tr("preparing")
 		elseif error then
 			label = noctalia.tr("error")
+		elseif active and s.gpu_error then
+			label = "CPU (!)"
+		elseif active and s.gpu_loading then
+			label = "CPU → GPU"
 		elseif active then
 			local stats = s[channel .. "_stats"] or {}
 			if metric == "cpu" then

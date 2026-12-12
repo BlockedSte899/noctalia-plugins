@@ -14,6 +14,7 @@ import numpy as np
 import pulsectl
 
 import engines
+from gpu import Accelerated
 
 
 BUS = "clearvoice_bus"
@@ -56,6 +57,8 @@ class Stream:
         self.stats = {}
         with ExitStack() as startup:
             model = engines.create(cfg) if enabled else None
+            self.model = model
+            self.last_gpu_cpu = 0.0
             if model:
                 startup.callback(model.close)
             self.thread = None
@@ -251,6 +254,20 @@ class Router:
                 if used[channel]:
                     status[channel + "_error"] = f"{channel}: {error}"
                     status["error"] = status[channel + "_error"]
+        worker_cpu = 0.0
+        for stream in self.streams.values():
+            model = stream.model
+            if isinstance(model, Accelerated):
+                current = model.cpu_seconds
+                worker_cpu += current - stream.last_gpu_cpu
+                stream.last_gpu_cpu = current
+                if model.error:
+                    status["gpu_error"] = model.error
+                elif not model.ready:
+                    status["gpu_loading"] = True
+        if status.get("gpu_loading") or status.get("gpu_error"):
+            status["engine"] = status["engine"].replace(device.upper(), "CPU")
+        status["worker_cpu"] = worker_cpu
         status["both_stats"] = {k: max(status.get(c + "_stats", {}).get(k, 0) for c in used)
                                 for k in ("ms", "before", "after")}
         return status
@@ -280,7 +297,8 @@ def main(path):
                 cfg[k] = int(cfg[k])
             status = router.update(cfg)
             now, usage = time.monotonic(), time.process_time()
-            status["cpu"] = 100 * (usage - cpu) / (now - start) if start else 0
+            worker_cpu = status.pop("worker_cpu")
+            status["cpu"] = 100 * (usage - cpu + worker_cpu) / (now - start) if start else 0
             print(json.dumps(status), flush=True)
             start, cpu = now, usage
             done.wait(0.5)

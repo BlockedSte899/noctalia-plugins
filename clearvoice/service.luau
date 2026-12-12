@@ -3,6 +3,7 @@ local cfg, startup = {}, {}
 local lastError, lastSeen, lastLaunch = nil, 0, 0
 local preparing, paused, prepared = false, false, false
 local mode, cleaning, generation = nil, false, 0
+local lastGpuError, loadingSince
 
 local function save()
 	if mode == "run" then noctalia.writeFile(path, noctalia.json.encode(cfg)) end
@@ -75,6 +76,22 @@ function onIpc(event)
 end
 
 local function publish(s)
+	if s.gpu_error and s.gpu_error ~= lastGpuError then
+		noctalia.notify("ClearVoice", noctalia.tr("gpu_error") .. " " .. s.gpu_error)
+	end
+	lastGpuError = s.gpu_error
+	if s.gpu_loading then
+		loadingSince = loadingSince or os.time()
+		if os.time() - loadingSince > 4 then
+			noctalia.notify("ClearVoice", noctalia.tr("gpu_loading"))
+			loadingSince = math.huge
+		end
+	else
+		if loadingSince == math.huge and not s.gpu_error and s.engine and not s.engine:find("CPU") then
+			noctalia.notify("ClearVoice", noctalia.tr("gpu_ready") .. " " .. s.engine)
+		end
+		loadingSince = nil
+	end
 	if s.error and s.error ~= lastError then
 		noctalia.notify("ClearVoice", s.error)
 	end

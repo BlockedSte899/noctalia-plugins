@@ -17,5 +17,10 @@ if [ -f "$old/install.log" ] && [ ! -L "$old" ]; then
     remove_environment "$old"
 fi
 rm -f -- "$state/audio.lock"
+rm -f -- "$state/cuda.log" "$state/openvino.log"
+if [ -d "$state/gpu" ] && [ ! -L "$state/gpu" ]; then
+    rm -rf -- "$state/gpu/cuda" "$state/gpu/openvino"
+    rmdir "$state/gpu" 2>/dev/null || :
+fi
 remove_environment "$state"
 echo removed

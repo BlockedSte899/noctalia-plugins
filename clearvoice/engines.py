@@ -1,6 +1,7 @@
 """One independent recurrent state per call direction."""
 
 import ctypes as ct
+import os
 from pathlib import Path
 
 import numpy as np
@@ -68,8 +69,11 @@ class DPDF:
         if cfg["device"] != "cpu":
             index = cfg["gpu"]
             provider, args = {
-                "cuda": ("CUDAExecutionProvider", {"device_id": index}),
-                "openvino": ("OpenVINOExecutionProvider", {"device_type": f"GPU.{index}"}),
+                "cuda": ("CUDAExecutionProvider", {"device_id": index,
+                                                   "cudnn_conv_algo_search": "HEURISTIC"}),
+                # FP16 can overflow the recurrent state even on INT8 weight models.
+                "openvino": ("OpenVINOExecutionProvider",
+                             {"device_type": f"GPU.{index}", "precision": "FP32"}),
             }[cfg["device"]]
             if provider not in ort.get_available_providers():
                 raise RuntimeError(f"ONNX Runtime: {provider} unavailable")
@@ -101,4 +105,9 @@ class DPDF:
 
 
 def create(cfg):
-    return RNNoise() if cfg["algorithm"] == "rnnoise" else DPDF(cfg)
+    if cfg["algorithm"] == "rnnoise":
+        return RNNoise()
+    if cfg["device"] in ("cuda", "openvino") and os.getenv("CLEARVOICE_DATA"):
+        from gpu import Accelerated
+        return Accelerated(cfg, Path(os.environ["CLEARVOICE_DATA"]))
+    return DPDF(cfg)
