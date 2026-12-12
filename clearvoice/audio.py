@@ -103,10 +103,30 @@ class Stream:
 
 
 def physical(requested, default, devices):
-    name = requested.strip() or default
-    if name not in devices or name.startswith("clearvoice_") or name.endswith(".monitor"):
-        raise ValueError(f"Select a physical audio device: {name}")
-    return name
+    def usable(name):
+        return name in devices and not name.startswith("clearvoice_") and not name.endswith(".monitor")
+
+    requested = requested.strip()
+    if requested:
+        if not usable(requested):
+            raise ValueError(f"Select a physical audio device: {requested}")
+        return requested
+    if usable(default):
+        return default
+
+    # When ClearVoice is the system default, avoid feeding a virtual filter
+    # (e.g. EasyEffects monitoring ClearVoice) back into its own input.
+    hardware = [d for d in devices.values() if usable(d.name)
+                and d.proplist.get("device.api")
+                and d.proplist.get("node.virtual") != "true"]
+    if not hardware:
+        raise ValueError("Select a physical device in ClearVoice settings")
+
+    def rank(d):
+        # Opening a Bluetooth mic can switch stereo headphones to headset mode.
+        return (not d.name.startswith("bluez_input."), int(d.proplist.get("priority.session", 0)))
+
+    return max(hardware, key=rank).name
 
 
 class Router:
@@ -137,14 +157,15 @@ class Router:
 
     def update(self, cfg):
         p = self.pulse
-        sources = {s.name: s.index for s in p.source_list()}
-        sinks = {s.name: s.index for s in p.sink_list()}
+        sources = {s.name: s for s in p.source_list()}
+        sinks = {s.name: s for s in p.sink_list()}
         if MIC not in sources or OUT not in sinks or BUS not in sinks:
             raise RuntimeError("ClearVoice virtual device missing")
         defaults = p.server_info()
         used = {
-            "input": any(s.source == sources.get(MIC) and not s.corked for s in p.source_output_list()),
-            "output": any(s.sink == sinks.get(OUT) and not s.corked for s in p.sink_input_list()),
+            # Native PipeWire links are not necessarily PulseAudio source outputs.
+            "input": sources[MIC].state == "running",
+            "output": any(s.sink == sinks[OUT].index and not s.corked for s in p.sink_input_list()),
         }
         status = {k: cfg[k] for k in ("input", "output", "block")}
         device = cfg["device"]
