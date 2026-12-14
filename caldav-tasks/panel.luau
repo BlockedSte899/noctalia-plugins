@@ -104,12 +104,42 @@ local function errorText(key, code)
 	return code and code >= 400 and (text .. " (HTTP " .. tostring(code) .. ")") or text
 end
 
+local redrawPending = false
+
+local function activeCache()
+	if tab == "stats" then return yearCache end
+	return monthCache
+end
+
+local function updateFrames()
+	local cache = activeCache()
+	panel.setNeedsFrameTick(opened and (redrawPending or hover.pending(hovered)
+		or (cache ~= nil and cache.work ~= nil)))
+end
+
+-- Replacing a cache drops any unfinished work for the previous snapshot.
+local function schedule(cache, compute)
+	cache.work = coroutine.create(function()
+		cache.data = compute(function()
+			if os.clock() >= cache.deadline then coroutine.yield() end
+		end)
+	end)
+end
+
+local function requestRender()
+	if opened then
+		redrawPending = true
+		updateFrames()
+	end
+end
+
 local function clearHover()
 	hover.clear(hovered)
-	panel.setNeedsFrameTick(false)
+	updateFrames()
 end
 
 function onDelayedHover(value, key)
+	local wasReady = hovered.ready
 	local logical = key:gsub(":tooltip$", "")
 	if value == "true" then
 		hover.enter(hovered, logical, noctalia.nowMs())
@@ -126,16 +156,17 @@ function onDelayedHover(value, key)
 		end
 		hover.leave(hovered, logical)
 	end
-	panel.setNeedsFrameTick(hover.pending(hovered))
-	render()
+	updateFrames()
+	-- Only the agenda highlights immediately. The charts change on tooltip expiry.
+	if tab == "agenda" or wasReady ~= hovered.ready then render() end
 end
 
-local function delayedTooltip(key, text)
-	return hover.tooltip(hovered, key, text)
+local function tooltipReady(key)
+	return hovered.ready and hovered.key == key
 end
 
 local function hoverKey(key)
-	return hovered.key == key and hovered.ready and (key .. ":tooltip") or key
+	return tooltipReady(key) and (key .. ":tooltip") or key
 end
 
 local function jump(date)
@@ -187,9 +218,13 @@ local function monthRows(year, month)
 		local first = day.of(year, month, 1)
 		-- Covers either a Sunday-first or a Monday-first calendar.
 		local grid = first - 6
-		monthCache = { year = year, month = month, data = tasks.range(snapshot.tasks or {}, grid, grid + 47) }
+		monthCache = { year = year, month = month }
+		local all = snapshot.tasks or {}
+		schedule(monthCache, function(checkpoint)
+			return tasks.range(all, grid, grid + 47, checkpoint)
+		end)
 	end
-	return monthCache.data
+	return monthCache.data or {}
 end
 
 local function dateText(date, pattern)
@@ -279,12 +314,11 @@ local function calendarBodyHeight()
 	return 370 + math.max(0, fontScale - 1) * 60
 end
 
-local function calendar(showEvents)
+local function calendar(showEvents, range)
 	local y, m = day.parts(selected)
 	local first = day.of(y, m, 1)
 	local firstCell = first - (day.weekday(first) - weekStart) % 7
 	local last = day.of(y, m, day.daysInMonth(y, m))
-	local range = monthRows(y, m)
 	local navigable = not pending and not editor and not deleting
 	local parts = {
 		ui.column({
@@ -330,7 +364,8 @@ local function calendar(showEvents)
 			end
 			local active = date == selected
 			local outside = date < first or date > last
-			local key = "day:" .. day.iso(date)
+			local iso = day.iso(date)
+			local key = "day:" .. iso
 			local isHovered = navigable and hovered.key == key
 			local fg = if active then "on_primary" elseif date == today then ACCENT elseif outside then MUTED else "on_surface"
 			if count > 0 and not outside then
@@ -338,7 +373,8 @@ local function calendar(showEvents)
 			end
 			table.insert(cells, ui.column({
 				key = hoverKey(key), align = "center", justify = "center", gap = 2, flexGrow = 1, width = 0, height = 38,
-				tooltip = delayedTooltip(key, tr("day.tooltip", { date = day.iso(date), done = completed, total = count, events = eventTotal })),
+				tooltip = tooltipReady(key)
+					and tr("day.tooltip", { date = iso, done = completed, total = count, events = eventTotal }) or nil,
 				onHover = "onDelayedHover",
 				onClick = navigable and function() jump(date) end or nil,
 			}, {
@@ -563,11 +599,15 @@ local function agenda(children)
 	local range = monthRows(y, m)
 	local visible = range[selected] or {}
 	local showEvents = noctalia.getConfig("show_events") ~= false
-	local top = { calendar(showEvents) }
+	local top = { calendar(showEvents, range) }
 	if showEvents then
 		table.insert(top, eventsCard())
 	end
 	table.insert(children, row(top, { key = "calendar-events", height = calendarBodyHeight() + 20, align = "stretch", gap = 12 }))
+	if not monthCache.data then
+		table.insert(children, label(tr("state.loading"), 13, MUTED))
+		return
+	end
 	local taskParts = {}
 	local complete = 0
 	for _, task in ipairs(visible) do
@@ -624,6 +664,8 @@ local function heatLevel(count)
 end
 
 local function heatmap(data)
+	local active = hovered.ready and hovered.key and hovered.key:match("^heat:") ~= nil
+	if not active and yearCache.heatmap then return yearCache.heatmap end
 	local start = data.first - day.weekday(data.first) + 1
 	local weeks = (data.last - start) // 7 + 1
 	local columns, months = {}, {}
@@ -640,9 +682,11 @@ local function heatmap(data)
 				key = hoverKey(key), height = 8, radius = 2,
 				fill = if not inYear then "surface_container" elseif date > today then "surface_container_low" else HEAT[heatLevel(count)],
 				border = date == today and ACCENT or nil, borderWidth = date == today and 1 or 0,
-				tooltip = inYear and delayedTooltip(key, tr(date > today and "stats.future" or "stats.cell", { date = day.iso(date), count = count })) or nil,
+				tooltip = inYear and active and hovered.key == key
+					and tr(date > today and "stats.future" or "stats.cell", { date = day.iso(date), count = count }) or nil,
 				onHover = inYear and "onDelayedHover" or nil,
-				onClick = inYear and not editor and not deleting and not pending and function()
+				onClick = inYear and function()
+					if editor or deleting or pending then return end
 					tab = "agenda"
 					jump(date)
 				end or nil,
@@ -663,13 +707,15 @@ local function heatmap(data)
 		table.insert(legend, ui.box({ width = 9, height = 9, radius = 2, fill = color }))
 	end
 	table.insert(legend, label(tr("stats.more"), 11, MUTED))
-	return card({
+	local grid = card({
 		row({ headline(tr("stats.heatmap")), spacer(), label(tr("stats.total", { count = data.total }), 12, ACCENT) }),
 		row(axis, { gap = 2 }),
 		row(columns, { gap = 2 }),
 		row(legend, { gap = 4, align = "center" }),
 		label(tr("stats.heatmap_hint"), 11, MUTED, { maxLines = 2 }),
 	})
+	if not active then yearCache.heatmap = grid end
+	return grid
 end
 
 local function weeklyBars(data)
@@ -687,11 +733,11 @@ local function weeklyBars(data)
 	end
 	local bars = {}
 	for i, item in ipairs(counts) do
-		local tooltip = tr("stats.cell", { date = day.iso(item.date), count = item.count })
 		local key = "week:" .. tostring(item.date)
 		table.insert(bars, ui.column({
 			key = hoverKey(key), flexGrow = 1, width = 0, height = 65, justify = "end", gap = 2,
-			tooltip = delayedTooltip(key, tooltip), onHover = "onDelayedHover",
+			tooltip = tooltipReady(key) and tr("stats.cell", { date = day.iso(item.date), count = item.count }) or nil,
+			onHover = "onDelayedHover",
 		}, {
 			ui.box({ height = math.max(2, math.floor(item.count / peak * 45)), radius = 3, fill = item.count == 0 and HEAT[1] or ACCENT }),
 			label(i % 3 == 1 and day.iso(item.date):sub(6) or " ", 10, MUTED, { textAlign = "center", maxLines = 1 }),
@@ -717,10 +763,19 @@ local function statistics(children)
 		return
 	end
 	if not yearCache or yearCache.year ~= statsYear or yearCache.today ~= today then
-		yearCache = { year = statsYear, today = today, data = stats.year(snapshot.tasks, statsYear, today, localDay) }
+		local all, year, through = snapshot.tasks, statsYear, today
+		yearCache = { year = year, today = through }
+		schedule(yearCache, function(checkpoint)
+			return stats.year(all, year, through, localDay, checkpoint)
+		end)
 	end
 	local data = yearCache.data
-	local done, total = stats.month(snapshot.tasks, statsYear, statsMonth, today)
+	if not data then
+		table.insert(children, label(tr("state.loading"), 13, MUTED))
+		return
+	end
+	local month = data.months[statsMonth]
+	local done, total = month and month.done or 0, month and month.total or 0
 	local ratio = total > 0 and done / total or 0
 	table.insert(children, card({
 		row({
@@ -752,6 +807,7 @@ local function statistics(children)
 end
 
 function render()
+	redrawPending = false
 	if not opened then
 		return
 	end
@@ -770,6 +826,7 @@ function render()
 		header(),
 		ui.scroll({ flexGrow = 1, gap = 8, key = tab, revealKey = reveal }, children),
 	}))
+	updateFrames()
 end
 
 function onOpen(context)
@@ -794,14 +851,25 @@ function onClose()
 end
 
 function onFrameTick()
+	if not opened then return end
 	local changed = hover.advance(hovered, noctalia.nowMs())
-	panel.setNeedsFrameTick(hover.pending(hovered))
-	if changed then
+	local cache = activeCache()
+	if cache and cache.work then
+		cache.deadline = os.clock() + 0.003
+		local ok, err = coroutine.resume(cache.work)
+		if coroutine.status(cache.work) == "dead" then
+			cache.work = nil
+			if not ok then error(err) end
+			redrawPending = true
+		end
+	elseif changed or redrawPending then
 		render()
 	end
+	updateFrames()
 end
 
 function onConfigChanged()
+	if yearCache then yearCache.heatmap = nil end
 	refreshEvents()
 	render()
 end
@@ -821,7 +889,7 @@ noctalia.state.watch(shared.status, function(value)
 	if status.phase == "setup" then
 		pending, editor, deleting = nil, nil, nil
 	end
-	render()
+	requestRender()
 end)
 noctalia.state.watch(shared.snapshot, function(value)
 	snapshot = value or { tasks = {} }
@@ -829,7 +897,7 @@ noctalia.state.watch(shared.snapshot, function(value)
 		pending, editor, deleting = nil, nil, nil
 	end
 	monthCache, yearCache = nil, nil
-	render()
+	requestRender()
 end)
 noctalia.state.watch(shared.result, function(value)
 	if value and pending and value.token == pending.token then
@@ -847,7 +915,7 @@ noctalia.state.watch(shared.result, function(value)
 			flash = { error = value.error or "internal", code = value.code }
 		end
 		pending = nil
-		render()
+		requestRender()
 	end
 end)
 

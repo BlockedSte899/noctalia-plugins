@@ -130,9 +130,17 @@ eq(todayStats.habits[1].best, 2)
 local laterStats = stats.year({ habit }, 2026, march2 + 8, function() return nil end)
 eq(laterStats.habits[1].current, 0) -- yesterday's missed occurrence broke the streak
 eq(laterStats.habits[1].best, 2)
-local done, total = stats.month({ past, future }, 2026, 2, march3)
-eq(done, 1)
-eq(total, 1)
+local feb = stats.year({ past, future }, 2026, march3, function() return nil end).months[2]
+eq(feb.done, 1)
+eq(feb.total, 1)
+for y = 1800, 2199 do
+	for m = 1, 12 do
+		for d = 1, day.daysInMonth(y, m) do
+			local yy, mm, dd = day.parts(day.of(y, m, d))
+			assert(y == yy and m == mm and d == dd)
+		end
+	end
+end
 eq(tasks.toggle(past, pastRes, start, false, stamp, march1), true)
 past = reparse(pastRes.root)
 eq(tasks.range({ past }, start, start)[start][1].done, false)

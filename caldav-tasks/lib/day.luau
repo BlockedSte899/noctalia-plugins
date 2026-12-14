@@ -30,16 +30,23 @@ end
 function M.parts(day)
 	-- Approximate first, then correct across leap years and year boundaries.
 	local absolute = day + EPOCH
-	local y = absolute // 366 + 1
+	-- A Gregorian 400-year cycle has exactly 146097 days.
+	local y = (absolute * 400) // 146097 + 1
+	while beforeYear(y) > absolute do
+		y -= 1
+	end
 	while beforeYear(y + 1) <= absolute do
 		y += 1
 	end
-	local rest, m = absolute - beforeYear(y), 1
-	while rest >= M.daysInMonth(y, m) do
-		rest -= M.daysInMonth(y, m)
-		m += 1
+	local rest = absolute - beforeYear(y)
+	if leap(y) then
+		if rest == 59 then return y, 2, 29 end
+		if rest > 59 then rest -= 1 end
 	end
-	return y, m, rest + 1
+	-- Months have at most 31 days; the estimate is at most one month early.
+	local m = rest // 31 + 1
+	if m < 12 and rest >= MONTH_START[m + 1] then m += 1 end
+	return y, m, rest - MONTH_START[m] + 1
 end
 
 function M.parse(value)

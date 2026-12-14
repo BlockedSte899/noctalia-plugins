@@ -1,6 +1,6 @@
 id = "blockedste899/caldav-tasks"
 name = "CalDAV Tasks"
-version = "0.1.3"
+version = "0.1.4"
 author = "BlockedSte899"
 license = "MIT"
 icon = "calendar-check"

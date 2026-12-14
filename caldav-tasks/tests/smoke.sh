@@ -126,6 +126,9 @@ function onIpc(kind, payload)
     local source = (tasks.range(snapshot.tasks, selected, selected)[selected] or {})[1]
     if not source then return end
     startDelete(source)
+  elseif kind == "probe-stats" then
+    if tab ~= "stats" or not yearCache or not yearCache.heatmap then return end
+    assert(yearCache.data.total == 1)
   elseif kind == "probe-stats-long" then
     local sample = snapshot.tasks[1]
     local list = {}
@@ -133,13 +136,20 @@ function onIpc(kind, payload)
       local copy = table.clone(sample)
       copy.id, copy.uid, copy.group = "fixture-" .. tostring(i), "fixture-" .. tostring(i), "fixture-" .. tostring(i)
       copy.base = table.clone(sample.base)
+      copy.base.start = day.of(day.parts(today) - 1, 1, 1)
       copy.base.title = "Long habit list " .. tostring(i)
       table.insert(list, copy)
     end
     snapshot = { url = snapshot.url, tasks = list, skipped = 1 }
     monthCache, yearCache, editor, deleting = nil, nil, nil, nil
-    scrollProbeRev = 1
     openStats()
+    statsYear -= 1
+    render()
+  elseif kind == "probe-stats-ready" then
+    if not yearCache or not yearCache.heatmap then return end
+    local data = yearCache.data
+    assert(#data.habits == 20 and data.months[12].total == 620)
+    scrollProbeRev = 1
     render()
   elseif kind == "probe-events" then
     events = {}
@@ -156,6 +166,8 @@ function onIpc(kind, payload)
       selected = selected, month = dateText(selected, "%Y-%m"), hovered = hovered, wheel = wheel,
       tab = tab, token = payload, editing = editor ~= nil, pending = pending ~= nil,
     }))
+  elseif kind == "probe-agenda" and (not monthCache or not monthCache.data or redrawPending) then
+    return
   elseif not opened or kind ~= ("probe-" .. tab) then
     return
   end
@@ -314,6 +326,7 @@ wait_for 'statistics UI' panel_probe stats
 umbriel settle >/dev/null
 capture stats
 wait_for 'long statistics UI' panel_probe stats-long
+wait_for 'full year of daily habits rendered' panel_probe stats-ready
 scrolled_to_end() { jq -e '.maximum > 100 and .offset >= (.maximum - 1)' "$temp/ui-scroll.json"; }
 if ! wait_for 'bounded statistics viewport and reachable last card' scrolled_to_end; then
     capture stats-overflow
@@ -421,7 +434,7 @@ wait_for 'refresh after deleting future occurrences' ready
 jq -e --arg u "$stop_url" --argjson last "$rid" \
     '.tasks[] | select(.id == $u) | .rule.untilDay == $last and (.overrides | length) == 1 and .overrides[0].done == true' "$snapshot" >/dev/null
 
-if grep -Ei 'caldav-tasks.*(chunk error|runtime error|budget exceeded|unknown prop|invalid prop|unexpectedly)' "$temp"/noctalia*.log; then
+if grep -Ei 'caldav-tasks.*(chunk error|runtime error|budget exceeded|exceeded its CPU budget|repeated timeouts|call to .* failed|unknown prop|invalid prop|unexpectedly)' "$temp"/noctalia*.log; then
     exit 1
 fi
 printf '%s\n' 'Noctalia/Radicale smoke test passed: discovery, creation, completion, panels, scrolling, conflicts, schedule change, restart, occurrence/whole-task deletion and stopping future repeats.'

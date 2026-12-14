@@ -3,11 +3,11 @@ local day = require("./day.luau")
 local tasks = require("./tasks.luau")
 local M = {}
 
-function M.year(all, year, today, localDay)
+function M.year(all, year, today, localDay, checkpoint)
 	local first = day.of(year, 1, 1)
 	local last = day.of(year, 12, 31)
 	local through = math.min(last, today)
-	local result = { counts = {}, habits = {}, total = 0, first = first, last = last }
+	local result = { counts = {}, habits = {}, months = {}, total = 0, first = first, last = last }
 	local habits = {}
 
 	local function mark(item)
@@ -21,6 +21,7 @@ function M.year(all, year, today, localDay)
 		end
 	end
 	for _, task in ipairs(all) do
+		if checkpoint then checkpoint() end
 		mark(task.base)
 		for _, instance in ipairs(task.overrides) do
 			mark(instance)
@@ -30,10 +31,21 @@ function M.year(all, year, today, localDay)
 	-- Streaks count successive planned occurrences, not successive days.
 	-- For the current year, today's unmarked occurrence does not break a streak
 	-- until the day is over. Moved occurrences count on their displayed day.
-	local schedule = tasks.range(all, first, through)
+	local schedule = tasks.range(all, first, through, checkpoint)
+	local month, monthEnd = 0, first - 1
 	for date = first, through do
+		if checkpoint then checkpoint() end
+		if date > monthEnd then
+			month += 1
+			monthEnd += day.daysInMonth(year, month)
+			result.months[month] = { done = 0, total = 0 }
+		end
+		local totals = result.months[month]
 		for _, row in ipairs(schedule[date] or {}) do
-			if not row.recurring or row.partial then
+			if row.partial then continue end
+			totals.total += 1
+			if row.done then totals.done += 1 end
+			if not row.recurring then
 				continue
 			end
 			local habit = habits[row.group]
@@ -65,23 +77,6 @@ function M.year(all, year, today, localDay)
 		return a.title < b.title
 	end)
 	return result
-end
-
-function M.month(all, year, month, today)
-	local first = day.of(year, month, 1)
-	local last = math.min(today, day.of(year, month, day.daysInMonth(year, month)))
-	local total, done = 0, 0
-	for _, rows in pairs(tasks.range(all, first, last)) do
-		for _, row in ipairs(rows) do
-			if not row.partial then
-				total += 1
-				if row.done then
-					done += 1
-				end
-			end
-		end
-	end
-	return done, total
 end
 
 return M

@@ -163,7 +163,7 @@ local function row(task, item, date, rid)
 	}
 end
 
-function M.range(tasks, first, last)
+function M.range(tasks, first, last, checkpoint)
 	local byDay = {}
 	local function emit(task, item, date, rid)
 		local rows = byDay[date] or {}
@@ -171,12 +171,14 @@ function M.range(tasks, first, last)
 		byDay[date] = rows
 	end
 	for _, task in ipairs(tasks) do
+		if checkpoint then checkpoint() end
 		local lookup = indexOverrides(task)
 		local start = task.base and task.base.start
 		local stop = task.rule and task.rule.untilDay
 		if start and (task.rule or next(task.extra)) then
 			-- RDATE may be outside the rule's bounds; add it separately below.
 			for date = math.max(first, start), math.min(last, stop or last) do
+				if checkpoint and date % 32 == 0 then checkpoint() end
 				itemOn(task, lookup, date, emit)
 			end
 			if stop and stop < start and start >= first and start <= last then
@@ -198,6 +200,7 @@ function M.range(tasks, first, last)
 		end
 	end
 	for _, rows in pairs(byDay) do
+		if checkpoint then checkpoint() end
 		table.sort(rows, function(a, b)
 			if a.done ~= b.done then
 				return not a.done
