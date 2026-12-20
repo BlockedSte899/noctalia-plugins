@@ -3,11 +3,19 @@ local day = require("./day.luau")
 local tasks = require("./tasks.luau")
 local M = {}
 
+function M.heatLevel(done, total, percent)
+	if done == 0 or total == 0 then return 1 end
+	if percent then
+		return if done == total then 5 elseif done * 3 >= total * 2 then 4 elseif done * 3 >= total then 3 else 2
+	end
+	return if done >= 5 then 5 elseif done >= 3 then 4 elseif done == 2 then 3 else 2
+end
+
 function M.year(all, year, today, localDay, checkpoint)
 	local first = day.of(year, 1, 1)
 	local last = day.of(year, 12, 31)
 	local through = math.min(last, today)
-	local result = { counts = {}, habits = {}, months = {}, total = 0, first = first, last = last }
+	local result = { counts = {}, days = {}, habits = {}, months = {}, total = 0, first = first, last = last }
 	local habits = {}
 
 	local function mark(item)
@@ -17,7 +25,6 @@ function M.year(all, year, today, localDay, checkpoint)
 		local when = item.checkedDay or (item.checkedAt and localDay(item.checkedAt)) or item.start
 		if when and when >= first and when <= through then
 			result.counts[when] = (result.counts[when] or 0) + 1
-			result.total += 1
 		end
 	end
 	for _, task in ipairs(all) do
@@ -41,7 +48,12 @@ function M.year(all, year, today, localDay, checkpoint)
 			result.months[month] = { done = 0, total = 0 }
 		end
 		local totals = result.months[month]
-		for _, row in ipairs(schedule[date] or {}) do
+		-- Weekly activity uses check-off timestamps. Heatmap cells must instead
+		-- describe the exact agenda rows that clicking that date will open.
+		local rows = schedule[date] or {}
+		local done = 0
+		for _, row in ipairs(rows) do
+			if row.done then done += 1 end
 			if row.partial then continue end
 			totals.total += 1
 			if row.done then totals.done += 1 end
@@ -63,6 +75,10 @@ function M.year(all, year, today, localDay, checkpoint)
 			elseif date ~= today then
 				habit.current = 0
 			end
+		end
+		if #rows > 0 then
+			result.days[date] = { done = done, total = #rows }
+			result.total += done
 		end
 	end
 	for _, habit in pairs(habits) do

@@ -129,6 +129,19 @@ function onIpc(kind, payload)
   elseif kind == "probe-stats" then
     if tab ~= "stats" or not yearCache or not yearCache.heatmap then return end
     assert(yearCache.data.total == 1)
+  elseif kind == "probe-percent" then
+    local grid = yearCache.heatmap
+    assert(heatMode == "count")
+    grid.children[4].children[2].props.onClick()
+  elseif kind == "probe-heat-click" then
+    if not yearCache or not yearCache.heatmap or heatMode ~= "percent" then return end
+    local first = yearCache.data.first
+    local index = today - first + day.weekday(first) - 1
+    local cell = yearCache.heatmap.children[3].children[index // 7 + 1].children[index % 7 + 1]
+    assert(cell.props.fill == HEAT[5])
+    selected = today - 1
+    cell.props.onClick()
+    assert(tab == "agenda" and selected == today)
   elseif kind == "probe-stats-long" then
     local sample = snapshot.tasks[1]
     local list = {}
@@ -325,6 +338,8 @@ noctalia msg panel-open blockedste899/caldav-tasks:agenda stats >/dev/null
 wait_for 'statistics UI' panel_probe stats
 umbriel settle >/dev/null
 capture stats
+wait_for 'switch heatmap mode' panel_probe percent
+wait_for '100% cell opens its exact date' panel_probe heat-click
 wait_for 'long statistics UI' panel_probe stats-long
 wait_for 'full year of daily habits rendered' panel_probe stats-ready
 scrolled_to_end() { jq -e '.maximum > 100 and .offset >= (.maximum - 1)' "$temp/ui-scroll.json"; }

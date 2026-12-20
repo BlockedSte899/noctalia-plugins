@@ -1,6 +1,6 @@
 id = "blockedste899/caldav-tasks"
 name = "CalDAV Tasks"
-version = "0.1.4"
+version = "0.1.5"
 author = "BlockedSte899"
 license = "MIT"
 icon = "calendar-check"
@@ -49,6 +49,16 @@ type = "bool"
 label_key = "settings.events"
 description_key = "settings.events_hint"
 default = true
+
+[[setting]]
+key = "heatmap_mode"
+type = "select"
+label_key = "settings.heatmap_mode"
+default = "count"
+options = [
+  { value = "count", label_key = "stats.mode_count" },
+  { value = "percent", label_key = "stats.mode_percent" }
+]
 
 [[widget]]
 id = "tasks"

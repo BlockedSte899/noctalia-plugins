@@ -659,11 +659,30 @@ local function agenda(children)
 	}))
 end
 
-local function heatLevel(count)
-	return if count >= 5 then 5 elseif count >= 3 then 4 elseif count == 2 then 3 elseif count == 1 then 2 else 1
+local heatMode
+
+local function heatTooltip(date, done, total, percent)
+	local iso = day.iso(date)
+	if date > today then return tr("stats.future", { date = iso }) end
+	if total == 0 then return tr("stats.empty_cell", { date = iso }) end
+	if not percent then return tr("stats.cell", { date = iso, count = done }) end
+	return tr("stats.percent_cell", {
+		date = iso, done = done, total = total, percent = math.floor(done * 100 / total),
+	})
+end
+
+local function modeButton(mode)
+	return button(tr("stats.mode_" .. mode), function()
+		if heatMode == mode then return end
+		clearHover()
+		heatMode = mode
+		if yearCache then yearCache.heatmap = nil end
+		requestRender()
+	end, { variant = heatMode == mode and "primary" or "ghost" })
 end
 
 local function heatmap(data)
+	local percent = heatMode == "percent"
 	local active = hovered.ready and hovered.key and hovered.key:match("^heat:") ~= nil
 	if not active and yearCache.heatmap then return yearCache.heatmap end
 	local start = data.first - day.weekday(data.first) + 1
@@ -675,15 +694,17 @@ local function heatmap(data)
 		local cells = {}
 		for weekday = 0, 6 do
 			local date = start + week * 7 + weekday
-			local count = data.counts[date] or 0
+			local daily = data.days[date]
+			local done, total = daily and daily.done or 0, daily and daily.total or 0
 			local inYear = date >= data.first and date <= data.last
 			local key = "heat:" .. tostring(date)
 			table.insert(cells, ui.box({
 				key = hoverKey(key), height = 8, radius = 2,
-				fill = if not inYear then "surface_container" elseif date > today then "surface_container_low" else HEAT[heatLevel(count)],
+				fill = if not inYear then "surface_container" elseif date > today then "surface_container_low"
+					else HEAT[stats.heatLevel(done, total, percent)],
 				border = date == today and ACCENT or nil, borderWidth = date == today and 1 or 0,
 				tooltip = inYear and active and hovered.key == key
-					and tr(date > today and "stats.future" or "stats.cell", { date = day.iso(date), count = count }) or nil,
+					and heatTooltip(date, done, total, percent) or nil,
 				onHover = inYear and "onDelayedHover" or nil,
 				onClick = inYear and function()
 					if editor or deleting or pending then return end
@@ -702,17 +723,17 @@ local function heatmap(data)
 			label(short, 10, MUTED, { maxLines = 1 }),
 		}))
 	end
-	local legend = { spacer(), label(tr("stats.less"), 11, MUTED) }
+	local legend = { modeButton("count"), modeButton("percent"), spacer(), label(percent and "0%" or tr("stats.less"), 11, MUTED) }
 	for _, color in ipairs(HEAT) do
 		table.insert(legend, ui.box({ width = 9, height = 9, radius = 2, fill = color }))
 	end
-	table.insert(legend, label(tr("stats.more"), 11, MUTED))
+	table.insert(legend, label(percent and "100%" or tr("stats.more"), 11, MUTED))
 	local grid = card({
 		row({ headline(tr("stats.heatmap")), spacer(), label(tr("stats.total", { count = data.total }), 12, ACCENT) }),
 		row(axis, { gap = 2 }),
 		row(columns, { gap = 2 }),
 		row(legend, { gap = 4, align = "center" }),
-		label(tr("stats.heatmap_hint"), 11, MUTED, { maxLines = 2 }),
+		label(tr(percent and "stats.percent_hint" or "stats.heatmap_hint"), 11, MUTED, { maxLines = 2 }),
 	})
 	if not active then yearCache.heatmap = grid end
 	return grid
@@ -829,8 +850,14 @@ function render()
 	updateFrames()
 end
 
+local function resetHeatMode()
+	heatMode = noctalia.getConfig("heatmap_mode") == "percent" and "percent" or "count"
+	if yearCache then yearCache.heatmap = nil end
+end
+
 function onOpen(context)
 	opened, today = true, shared.today()
+	resetHeatMode()
 	openRevision += 1
 	clearHover()
 	monthWheel.reset(wheel)
@@ -869,7 +896,7 @@ function onFrameTick()
 end
 
 function onConfigChanged()
-	if yearCache then yearCache.heatmap = nil end
+	resetHeatMode()
 	refreshEvents()
 	render()
 end
