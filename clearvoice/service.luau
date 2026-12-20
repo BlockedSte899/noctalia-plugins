@@ -75,25 +75,31 @@ function onIpc(event)
 	toggle(event)
 end
 
+local function notify(message)
+	if noctalia.getConfig("notifications") then
+		noctalia.notify("ClearVoice", message)
+	end
+end
+
 local function publish(s)
 	if s.gpu_error and s.gpu_error ~= lastGpuError then
-		noctalia.notify("ClearVoice", noctalia.tr("gpu_error") .. " " .. s.gpu_error)
+		notify(noctalia.tr("gpu_error") .. " " .. s.gpu_error)
 	end
 	lastGpuError = s.gpu_error
 	if s.gpu_loading then
 		loadingSince = loadingSince or os.time()
 		if os.time() - loadingSince > 4 then
-			noctalia.notify("ClearVoice", noctalia.tr("gpu_loading"))
+			notify(noctalia.tr("gpu_loading"))
 			loadingSince = math.huge
 		end
 	else
 		if loadingSince == math.huge and not s.gpu_error and s.engine and not s.engine:find("CPU") then
-			noctalia.notify("ClearVoice", noctalia.tr("gpu_ready") .. " " .. s.engine)
+			notify(noctalia.tr("gpu_ready") .. " " .. s.engine)
 		end
 		loadingSince = nil
 	end
 	if s.error and s.error ~= lastError then
-		noctalia.notify("ClearVoice", s.error)
+		notify(s.error)
 	end
 	lastError = s.error
 	noctalia.state.set("status", s)
@@ -116,7 +122,7 @@ local function cleanup()
 		if result.exitCode == 0 then
 			publish({ stopped = true })
 			if result.stdout:find("removed") then
-				noctalia.notify("ClearVoice", noctalia.tr("removed"))
+				notify(noctalia.tr("removed"))
 			end
 		else
 			publish({ error = noctalia.tr("remove_failed") })
@@ -148,7 +154,7 @@ function update()
 			lastSeen = os.time()
 			if s.preparing then
 				preparing = true
-				noctalia.notify("ClearVoice", noctalia.tr("installing"))
+				notify(noctalia.tr("installing"))
 			elseif s.failed then
 				preparing, paused = false, true
 				s.error = noctalia.tr("install_failed") .. " " .. dir .. "/install.log"
@@ -157,7 +163,7 @@ function update()
 				return
 			elseif prepared then
 				prepared = false
-				noctalia.notify("ClearVoice", noctalia.tr("ready"))
+				notify(noctalia.tr("ready"))
 			end
 			publish(s)
 		end

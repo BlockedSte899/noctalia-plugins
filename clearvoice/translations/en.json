@@ -21,6 +21,8 @@
   "no_devices": "No connected devices",
   "settings": "ClearVoice settings",
   "close": "Close",
+  "notifications": "Show notifications",
+  "notifications_hint": "Turn off to silence all ClearVoice notifications, including errors. Tiles will still show the current status.",
   "storage": "ClearVoice data",
   "storage_hint": "Removal stops audio through ClearVoice and deletes downloaded models, the managed environment, log and working files. Select Run to reinstall.",
   "run": "Run",

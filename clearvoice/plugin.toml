@@ -1,6 +1,6 @@
 id = "blockedste899/clearvoice"
 name = "ClearVoice"
-version = "0.1.5"
+version = "0.1.6"
 author = "BlockedSte899"
 license = "MIT"
 icon = "microphone"
@@ -191,6 +191,13 @@ type = "file"
 default = ""
 label_key = "python"
 description_key = "python_hint"
+
+[[setting]]
+key = "notifications"
+type = "bool"
+default = true
+label_key = "notifications"
+description_key = "notifications_hint"
 
 [[setting]]
 key = "storage"
